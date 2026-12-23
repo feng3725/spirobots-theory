@@ -68,10 +68,13 @@ contact forces on the units beyond hinge j must balance the net hinge
 torque T r_j(phi_j) - k_j (phi_j - phi_rest_j), with r_j the cable's
 moment arm from `tendon_statics.py`, and each contact force must stay in
 the friction cone of the unit surface on the object (mu_contact, the
-unit material on the object, not the cable).  The friction-cone test
-below is that cone check; the hinge moment balance is not implemented
-yet, so for a SpiRob the `cable_tension_max` cap is a belt-model stand-in,
-not the arm's capacity.
+unit material on the object, not the cable).  `arm_grasp.py` solves that
+balance for a frictionless wrap on a fixed cylinder (shape and normal
+force per unit, checked against MuJoCo).  The frictional holding capacity
+of a free object is not modelled yet, so for a SpiRob the
+`cable_tension_max` cap here is a belt-model stand-in, not the arm's
+capacity: on the default arm MuJoCo's pull-off is 0.4-2.2 N where
+T (1 - e^{-2 pi mu}) gives 19-40 N.
 
 Note on scope: the bare friction-cone criterion asks only whether SOME
 admissible contact force set exists, and for that question more gripping

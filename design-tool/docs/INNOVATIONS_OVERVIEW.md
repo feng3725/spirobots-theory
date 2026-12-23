@@ -2,7 +2,7 @@
 
 相对论文 Wang / Freris / Wei, *Device* 3:100646 (arXiv:2303.09861) 的理论扩展实现清单。基线为仓库原始 `spiral.py` / `design.py` / `viz.py` / `export_cad.py`。
 
-**统计：11 项创新中已完成 7 项 · 部分完成 2 项 · 未开工 2 项 · 清单外额外 6 项 · 14 个新增模块 8,999 行非空代码 · 测试 187 passed / 7 skipped**
+**统计：11 项创新中已完成 7 项 · 部分完成 2 项 · 未开工 2 项 · 清单外额外 6 项 · 15 个新增模块 9,465 行非空代码 · 测试 199 passed / 7 skipped**
 
 逐项「是什么 / 为什么要改进」见 [INNOVATIONS_MEANINGS.md](INNOVATIONS_MEANINGS.md)；论文缺口与自身短板对照见 [INNOVATIONS_GAPS.md](INNOVATIONS_GAPS.md)。
 
@@ -20,7 +20,7 @@
 | 4 | 完整逆运动学（缆长→形状） | `tendon_statics.py` · `kinematics.py` · `controller.py` | 已完成 | 2 缆：逐节孔距 + 逐关节弹性平衡，缆长→形状与张力，对 MuJoCo 导出模型关节角误差 ≤1e-9°；3 缆仍为几何模型（单一 d + 尖端先弯），该模型在 2 缆臂上末端偏 42–191 mm |
 | 5 | 工作空间解析刻画 | `workspace.py` | 已完成 | 旋转对称降维、Green 定理精确区域积分（含自交区域去重）/面积/体积/形心/内切圆；最小 `b` 反解（抓取直径、可达距离）；奇异位形与缆长映射行列式 |
 | 6 | Capstan 摩擦分布参数模型 | `mechanics.py` | 已完成 | 沿全长积分 `dT/ds=−μT·κ(s)`（包角与缆偏距无关）；线性+精确缆曲率两版、反求所需 `μ`、离散单元形式、缆长计算 |
-| 7 | 接触态曲率修正 | `mechanics.py` · `contact_stability.py` | 已完成 | Procrustes 对齐 + L-BFGS-B 求修正曲率场与接触压力；摩擦锥可行性 (SOCP)、Capstan 法向力（上限 `T_root/μ`；绳/带模型，`T_root`、`μ` 是缠绕件自身的张力和它与物体的摩擦，不是 SpiRob 的缆张力和缆–孔摩擦）、法向力不定性 |
+| 7 | 接触态曲率修正 | `mechanics.py` · `contact_stability.py` · `arm_grasp.py` | 已完成 | Procrustes 对齐 + L-BFGS-B 求修正曲率场与接触压力；摩擦锥可行性 (SOCP)、Capstan 法向力（上限 `T_root/μ`；绳/带模型，`T_root`、`μ` 是缠绕件自身的张力和它与物体的摩擦，不是 SpiRob 的缆张力和缆–孔摩擦）、法向力不定性；SpiRob 用 `arm_grasp.py`：铰链力矩平衡求包裹形状和每节法向力（无摩擦，对 MuJoCo 每节差 ≤0.04 N），摩擦保持尚未建模 |
 | 8 | 260× 自重承重真实边界 | `jamming.py` · `contact_stability.py` | 部分 | 已覆盖：自持能力、临界摩擦、包裹角阈值、抓取承载力。缺失：弹性梁应变能 + 分布摩擦 + 接触反力的耦合 BVP（真实工作域） |
 | 9 | 螺旋弹性臂波动方程 | `whipping.py` | 已完成 | 罚函数式 Cosserat 杆（绕开 DAE）、能量/耗散/内力、线性化矩阵、模态与平面性、弦波色散、屈曲临界张力、螺旋 vs 直杆对比 |
 | 10 | 任务驱动形状-控制协同设计 | `optimal_design.py` · `variable_mujoco.py` · `controller.py` | 部分 | 已覆盖：几何侧优化、RL 环境、摩擦补偿控制器。缺失：`max P_success(task)` s.t. 制造/驱动/稳定性约束的联合优化闭环与任务空间→设计空间映射 |
@@ -33,20 +33,21 @@
 | 模块 | 非空行 | 角色 |
 |---|---:|---|
 | `whipping.py` | 1,409 | #9 波动动力学 |
-| `workspace.py` | 957 | #5 工作空间解析刻画 |
-| `tendon_statics.py` | 766 | #4 弹性静力学逆运动学（2 缆） |
+| `workspace.py` | 960 | #5 工作空间解析刻画 |
+| `tendon_statics.py` | 832 | #4 弹性静力学逆运动学（2 缆） |
 | `mechanics.py` | 718 | #6 Capstan + #7 接触曲率 |
-| `innovations_panel.py` | 686 | GUI 面板 |
+| `innovations_panel.py` | 676 | GUI 面板 |
 | `variable_spiral.py` | 618 | #1 变螺距 `b(s)` |
-| `contact_stability.py` | 606 | #7b 抓取稳定性 |
-| `kinematics.py` | 552 | #4 几何逆运动学（3 缆仍用） |
+| `contact_stability.py` | 606 | #7b 抓取稳定性（绳/带模型） |
+| `kinematics.py` | 560 | #4 几何逆运动学（3 缆仍用） |
 | `spiral_family.py` | 545 | #2 广义螺旋族 |
 | `variable_mujoco.py` | 491 | MuJoCo 导出 + RL 环境 |
 | `jamming.py` | 464 | 变刚度自锁（额外） |
-| `controller.py` | 416 | 摩擦补偿控制器 |
+| `controller.py` | 408 | 摩擦补偿控制器 |
+| `arm_grasp.py` | 407 | #7b SpiRob 握力（铰链力矩平衡） |
 | `optimal_design.py` | 388 | #1 逆问题：最优 `b(s)` |
 | `conchospiral.py` | 383 | 3D 曲率+扭转（额外） |
-| **合计** | **8,999** | 14 个新增模块 |
+| **合计** | **9,465** | 15 个新增模块 |
 
 ---
 
@@ -73,7 +74,7 @@
 
 ## 五、测试覆盖
 
-Source: `design-tool/tests/test_*.py` · 10 个测试文件共 3,918 行 · 收集 194 项，实际 187 passed / 7 skipped（7 项是需要 PySide6 的 GUI 测试；全量约 40 秒）。
+Source: `design-tool/tests/test_*.py` · 11 个测试文件共 4,144 行 · 收集 206 项，实际 199 passed / 7 skipped（7 项是需要 PySide6 的 GUI 测试；全量约 45 秒）。
 
 | 测试文件 | 用例数 | 覆盖内容 |
 |---|---:|---|
@@ -82,6 +83,7 @@ Source: `design-tool/tests/test_*.py` · 10 个测试文件共 3,918 行 · 收�
 | `test_workspace.py` | 28 | #5 工作空间（含新增回归） |
 | `test_innovations.py` | 23 | #1 变螺距 / #4 IK / #6 Capstan / #7 接触曲率 |
 | `test_tendon_statics.py` | 21 | #4 弹性静力学 IK（含 MuJoCo 对比，无 mujoco 时跳过） |
+| `test_arm_grasp.py` | 12 | #7b SpiRob 握力（含 MuJoCo 对比，无 mujoco 时跳过） |
 | `test_innovations_v2.py` | 20 | 最优 `b(s)`、接触修正 v2（圆拟合 28mm→0.5mm）、自适应离散、锥螺 |
 | `test_curvature.py` | 15 | 变螺距曲率精确性（参数化展开） |
 | `test_innovations_panel.py` | 7 | GUI 面板 |

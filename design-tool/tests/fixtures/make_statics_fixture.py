@@ -4,11 +4,15 @@
 
 What changes, and why it does not change the statics:
 
-  * each link's mesh geom is replaced by an <inertial> with the mass,
-    centre of mass and inertia MuJoCo computed from that mesh, so the
-    dynamics are those of the export and no STL is needed;
-  * the ground, light, textures and materials are dropped (no contacts
-    are left, which is what a free-curl test needs);
+  * each link gets an explicit <inertial> with the mass, centre of mass
+    and inertia MuJoCo computed from its mesh, so the dynamics are those
+    of the export;
+  * the STL is written into the file as inline vertices (MuJoCo uses
+    their convex hull, which is the unit itself: the export's unit is a
+    convex hexagonal prism), so no STL is needed.  The link geoms keep
+    their shape but get contype = conaffinity = 0: they collide with
+    nothing unless a test turns them on (check_arm_grasp_mujoco.py);
+  * the ground, light, textures and materials are dropped;
   * tendon frictionloss is set to 0, because the static model being
     checked has frictionless holes;
   * the tendon motors get gear = -1 and ctrlrange 0..1000, so ctrl is the
@@ -26,6 +30,21 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
+def _stl_vertices(path: Path):
+    """Unique vertices of a binary STL (mm, as the design tool writes it)."""
+    import struct
+
+    import numpy as np
+
+    data = path.read_bytes()
+    n = struct.unpack("<I", data[80:84])[0]
+    pts = []
+    for i in range(n):
+        vals = struct.unpack("<12f", data[84 + 50 * i: 84 + 50 * i + 48])
+        pts += [vals[3:6], vals[6:9], vals[9:12]]
+    return np.unique(np.round(np.array(pts, dtype=float), 6), axis=0)
+
+
 def convert(src: Path, dst: Path, note: str = "") -> None:
     import mujoco
 
@@ -33,9 +52,18 @@ def convert(src: Path, dst: Path, note: str = "") -> None:
     tree = ET.parse(src)
     root = tree.getroot()
 
-    for tag in ("asset",):
-        for el in root.findall(tag):
-            root.remove(el)
+    # Inline the mesh vertices; drop textures and materials.
+    asset = root.find("asset")
+    new_asset = ET.Element("asset")
+    if asset is not None:
+        for mesh in asset.findall("mesh"):
+            verts = _stl_vertices(src.parent / mesh.get("file"))
+            el = ET.SubElement(new_asset, "mesh", name=mesh.get("name"))
+            el.set("vertex", " ".join(f"{v:.9g}" for v in verts.reshape(-1)))
+            if mesh.get("scale"):
+                el.set("scale", mesh.get("scale"))
+        root.remove(asset)
+        root.insert(list(root).index(root.find("worldbody")), new_asset)
     world = root.find("worldbody")
     for el in list(world):
         if el.tag in ("geom", "light"):
@@ -45,7 +73,10 @@ def convert(src: Path, dst: Path, note: str = "") -> None:
         name = body.get("name")
         bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
         for geom in body.findall("geom"):
-            body.remove(geom)
+            geom.set("contype", "0")
+            geom.set("conaffinity", "0")
+            for key in ("material", "rgba"):
+                geom.attrib.pop(key, None)
         inertial = ET.Element("inertial")
         inertial.set("pos", " ".join(f"{v:.9g}" for v in model.body_ipos[bid]))
         inertial.set("quat", " ".join(f"{v:.9g}" for v in model.body_iquat[bid]))
@@ -68,9 +99,10 @@ def convert(src: Path, dst: Path, note: str = "") -> None:
     body = ET.tostring(root, encoding="unicode")
     header = (
         "<!--\n"
-        "  Statics fixture: design-tool MuJoCo export with meshes replaced by\n"
-        "  their inertials, no contacts, frictionless tendons and pulling motors\n"
-        "  (ctrl = tension in N).  Made by tests/fixtures/make_statics_fixture.py.\n"
+        "  Statics fixture: design-tool MuJoCo export with explicit inertials,\n"
+        "  inline unit meshes that collide with nothing (contype = conaffinity = 0),\n"
+        "  frictionless tendons and pulling motors (ctrl = tension in N).\n"
+        "  Made by tests/fixtures/make_statics_fixture.py.\n"
         + (f"  {note}\n" if note else "")
         + "-->\n"
     )

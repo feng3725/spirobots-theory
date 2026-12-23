@@ -125,6 +125,9 @@ class TendonArm:
             draw the shape.  Default: the last hinge spacing scaled by the
             ratio of the last two spacings.
         cable_names: optional labels.
+        outline: optional (N, K, 2) convex outline of every unit in its own
+            frame (the unit's section in the bend plane), used for contact
+            in `arm_grasp.py`.  `from_mujoco` reads it from the link meshes.
     """
 
     hinge_pos: np.ndarray
@@ -138,6 +141,7 @@ class TendonArm:
     fixed_length: Optional[np.ndarray] = None
     tip_end: Optional[np.ndarray] = None
     cable_names: Optional[List[str]] = None
+    outline: Optional[np.ndarray] = None
 
     def __post_init__(self) -> None:
         self.hinge_pos = np.asarray(self.hinge_pos, dtype=float).reshape(-1, 2)
@@ -188,6 +192,15 @@ class TendonArm:
             self.tip_end = np.asarray(self.tip_end, dtype=float).reshape(2)
         if self.cable_names is None:
             self.cable_names = [f"cable{c}" for c in range(C)]
+        if self.outline is not None:
+            self.outline = np.asarray(self.outline, dtype=float)
+            if self.outline.ndim != 3 or self.outline.shape[0] != N or self.outline.shape[2] != 2:
+                raise ValueError("outline must have shape (n_units, K, 2).")
+            # Counter-clockwise order (the contact code takes outward normals
+            # from it)
+            x, y = self.outline[..., 0], self.outline[..., 1]
+            area = np.sum(x * np.roll(y, -1, axis=1) - np.roll(x, -1, axis=1) * y, axis=1)
+            self.outline = np.where((area < 0)[:, None, None], self.outline[:, ::-1], self.outline)
         # Gap end points measured from the hinge (eq. 1)
         self._A = self.exit[:, :-1, :] - self.hinge_pos[None, :, :]   # (C, J, 2)
         self._B = self.entry[:, 1:, :].copy()                          # (C, J, 2)
@@ -220,6 +233,7 @@ class TendonArm:
         stiffness: float,
         phi_limit: float,
         mirror: bool = True,
+        outline: Optional[Sequence[Sequence[float]]] = None,
     ) -> "TendonArm":
         """Arm whose units are scaled copies, as the design tool exports it.
 
@@ -239,6 +253,8 @@ class TendonArm:
             phi_limit: symmetric hinge range +-phi_limit (rad), the
                 design's dtheta.
             mirror: add a second cable mirrored to -y.
+            outline: optional (K, 2) convex outline of the root unit in its
+                frame (m); the other units get scaled copies.
         """
         if n_units < 2:
             raise ValueError("n_units must be >= 2.")
@@ -256,6 +272,10 @@ class TendonArm:
             ext.append(ext[0] * flip)
         k = stiffness * s[:-1] ** 2
         lim = np.full(n_units - 1, float(phi_limit))
+        shape = None
+        if outline is not None:
+            o = np.asarray(outline, dtype=float).reshape(-1, 2)
+            shape = s[:, None, None] * o[None, :, :]
         return cls(
             hinge_pos=hinge,
             entry=np.stack(ent),
@@ -264,6 +284,7 @@ class TendonArm:
             phi_min=-lim,
             phi_max=lim,
             tip_end=np.array([unit_height * s[-1], 0.0]),
+            outline=shape,
         )
 
     @classmethod
@@ -399,6 +420,7 @@ class TendonArm:
             spans=spans,
             fixed_length=fixed,
             cable_names=names,
+            outline=_mesh_outlines(model, chain, origin),
         )
         arm._mujoco_sign = sign
         arm._mujoco_qposadr = np.array([int(model.jnt_qposadr[j]) for j in jids])
@@ -488,6 +510,57 @@ class TendonArm:
         if phi.shape[-1:] != (self.n_joints,):
             raise ValueError(f"phi must have length n_joints = {self.n_joints}.")
         return phi
+
+
+def _mesh_outlines(model, chain: List[int], origin: List[np.ndarray]) -> Optional[np.ndarray]:
+    """Convex outline in the bend plane of each unit's mesh geoms, or None.
+
+    The vertices of every mesh geom of a body are taken to the body frame,
+    projected on its y-z plane ((z, y) -> (x, y) here) and reduced to their
+    convex hull, which is what MuJoCo collides with.  All outlines are
+    resampled to the same vertex count so they stack into one array.
+    """
+    import mujoco
+
+    mesh_type = int(mujoco.mjtGeom.mjGEOM_MESH)
+    hulls = []
+    for u, body in enumerate(chain):
+        pts = []
+        for g in range(model.ngeom):
+            if int(model.geom_bodyid[g]) != body or int(model.geom_type[g]) != mesh_type:
+                continue
+            mid = int(model.geom_dataid[g])
+            v = model.mesh_vert[model.mesh_vertadr[mid]: model.mesh_vertadr[mid] + model.mesh_vertnum[mid]]
+            rot = np.zeros(9)
+            mujoco.mju_quat2Mat(rot, model.geom_quat[g])
+            vb = v @ rot.reshape(3, 3).T + model.geom_pos[g]
+            pts.append(np.stack([vb[:, 2], vb[:, 1]], axis=1) - origin[u])
+        if not pts:
+            return None
+        hulls.append(_convex_hull_2d(np.vstack(pts)))
+    K = max(len(h) for h in hulls)
+    return np.stack([np.vstack([h, np.repeat(h[-1:], K - len(h), axis=0)]) for h in hulls])
+
+
+def _convex_hull_2d(points: np.ndarray) -> np.ndarray:
+    """Counter-clockwise convex hull (monotone chain), no repeated points."""
+    pts = np.unique(np.round(np.asarray(points, dtype=float), 12), axis=0)
+    if len(pts) < 3:
+        return pts
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower, upper = [], []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 1e-15:
+            lower.pop()
+        lower.append(p)
+    for p in pts[::-1]:
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 1e-15:
+            upper.pop()
+        upper.append(p)
+    return np.array(lower[:-1] + upper[:-1])
 
 
 def _per_joint(value, J: int, name: str) -> np.ndarray:

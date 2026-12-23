@@ -71,6 +71,16 @@ from .tendon_statics import (
     tendon_equilibrium,
     tension_for_total_bend,
 )
+from .arm_grasp import (
+    CircleClearance,
+    FreeObjectResult,
+    WrapResult,
+    circle_clearance,
+    free_object_equilibrium,
+    unit_outlines,
+    unit_poses,
+    wrap_equilibrium,
+)
 from .controller import (
     Controller2CStep,
     Controller3CStep,
@@ -241,6 +251,15 @@ __all__ = [
     "tendon_equilibrium",
     "inverse_kinematics_elastic",
     "tension_for_total_bend",
+    # SpiRob grip on a cylinder (hinge moment balance)
+    "CircleClearance",
+    "WrapResult",
+    "FreeObjectResult",
+    "unit_poses",
+    "unit_outlines",
+    "circle_clearance",
+    "wrap_equilibrium",
+    "free_object_equilibrium",
     # controller
     "Controller2CStep",
     "Controller3CStep",

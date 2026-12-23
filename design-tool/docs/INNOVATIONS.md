@@ -10,6 +10,7 @@ original SpiRobs toolkit (`spiral_robot/spiral.py`, `spiral_robot/design.py`).
 | 4 | Complete inverse kinematics (cable → shape) | `tendon_statics.py`, `kinematics.py` | `inverse_kinematics_elastic`, `tendon_equilibrium`; geometric: `inverse_kinematics_2cable`, `inverse_kinematics_3cable` |
 | 6 | Capstan friction distributed-parameter model | `mechanics.py` | `solve_capstan_tension`, `required_mu_for_tension_ratio` |
 | 7 | Contact-state curvature correction | `mechanics.py` | `contact_curvature_correction` |
+| 7b | SpiRob grip on a cylinder (hinge moment balance) | `arm_grasp.py` | `wrap_equilibrium`, `free_object_equilibrium` |
 
 The original API (`sample_spiral`, `log_spiral_r`, `forward_design`,
 `inverse_design`) is preserved unchanged.  All new functions live in
@@ -22,9 +23,9 @@ cd design-tool
 python -m pytest tests/ -q
 ```
 
-Expected output: 187 passed, 7 skipped (the 7 are GUI tests that need
+Expected output: 199 passed, 7 skipped (the 7 are GUI tests that need
 PySide6; the MuJoCo tests in `test_tendon_statics.py` skip without
-`mujoco`).
+`mujoco`, and so do those in `test_arm_grasp.py`).
 
 ---
 
@@ -556,6 +557,60 @@ res = contact_curvature_correction(
   *actual* state of the arm during grasping; the original log
   spiral is only the unperturbed reference.  The difference between
   the two is a measure of how "hard" the arm is pressing.
+
+---
+
+### SpiRob grip (`arm_grasp.py`)
+
+The closed forms in `contact_stability.py` are belt (capstan) relations:
+`T_root` is the tension of a rope wrapped on the object and `μ` its
+friction on the object.  A SpiRob's cable never touches the object, so
+neither is the cable tension or the cable–hole friction.  What presses a
+unit on the object is the torque surplus of the hinges proximal to it,
+`τ_j = Σ_c T_c r_cj(φ_j) − k_j(φ_j − φ_rest)` (moment arms from
+`tendon_statics.py`), and the contact forces beyond hinge `j` must balance
+it:
+
+```
+τ_j + τ_stop,j + Σ_{contacts k on units > j} (p_k − h_j) × F_k = 0
+```
+
+`wrap_equilibrium(arm, tensions, center, radius)` wraps the arm on a fixed
+circle without friction: it minimises the elastic and cable energy under
+non-penetration of every unit outline (read from the MuJoCo meshes) while
+the tension rises from zero, and returns the shape and the normal force on
+every unit (the Lagrange multipliers; the KKT conditions are the balance
+above).  `free_object_equilibrium` then lets the object move, still
+without friction, and reports whether an equilibrium exists near the wrap.
+
+**Against MuJoCo** (`python check_arm_grasp_mujoco.py`; the default arm,
+cylinder 2 mm beside a unit, MuJoCo contacts stiffened to a 0.2 ms time
+constant):
+
+| object | cable | units in contact | total normal force, model / MuJoCo | max hinge error |
+|---|---|---|---|---|
+| R 30 mm beside unit 9 | 20 N | 9, 10, 22, 23 | 6.84 / 6.85 N | 0.041° |
+| R 15 mm beside unit 12 | 40 N | 13, 14, 23 | 28.29 / 28.27 N | 0.065° |
+| R 25 mm beside unit 10 | 20 N | 11, 23 | 7.75 / 7.75 N | 0.004° |
+| R 30 mm beside unit 5 | 40 N | 5, 6, 18, 19 | 20.24 / 20.23 N | 0.004° |
+
+Per unit the forces agree to 0.04 N.  The force sits on two to four
+units: the one beside the object and the tip units that coil back onto
+it.  With the 1 ms contact time constant used in the suction study the
+units sink 0.3–1.1 mm into the object, the per-unit forces shift by up
+to 0.65 N, and in one case (R 15 mm, 40 N) a further unit touches and
+carries 2.0 N; the totals still agree to 3 %.
+
+**Releasing the object.**  In all four wraps the arm pushes the object
+with a net 3.8–11.6 N, so without friction there is no equilibrium and the
+object is expelled; the model and MuJoCo agree on this in every case.
+With unit–object friction 0.5 or 1.0, MuJoCo's object slides 13–29 cm
+along the arm into the coil and jams there.  Pulled at 2 N/s it then
+holds 0.4–2.2 N (less than 2 % difference between μ = 0.5 and 1.0), where
+the belt formula with the cable tension, `T(1 − e^{−2πμ})`, gives 19–40 N.
+The frictional hold needs an incremental contact model (the free units
+between the contacts deflect as the load grows) and is not implemented;
+the script prints the MuJoCo numbers for reference.
 
 ---
 
