@@ -7,6 +7,7 @@ import importlib.util
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -40,12 +41,18 @@ DEFAULT_COUNT = 6
 DEFAULT_BASE_ROT_DEG = 0.0
 DEFAULT_TILT_X_DEG = -30.0
 
+DEFAULT_SUCTION_RADIUS_MM = 12.0
+DEFAULT_SUCTION_HEIGHT_MM = 4.0
+DEFAULT_SUCTION_OFFSET_MM = 0.0
+DEFAULT_SUCTION_LIP_RADIUS_FACTOR = 1.12
+DEFAULT_SUCTION_LIP_HEIGHT_FACTOR = 0.22
+
 
 class ArrayGui(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Robot Array Preview")
-        self.resize(380, 540)
+        self.resize(380, 740)
 
         self._generate = _load_generate_array_module()
         self._preview_xml_path: Path | None = None
@@ -102,6 +109,23 @@ class ArrayGui(QMainWindow):
         array_layout.addRow("Count", self.count)
         layout.addWidget(array_group)
 
+        suction_group = QGroupBox("Suction Cup (per-robot tip)")
+        suction_layout = QFormLayout(suction_group)
+        self.suction_enable = QCheckBox("Attach suction cup")
+        self.suction_enable.setChecked(False)
+        suction_layout.addRow(self.suction_enable)
+        self.suction_radius = self._spinbox(0.1, 200.0, DEFAULT_SUCTION_RADIUS_MM)
+        self.suction_height = self._spinbox(0.1, 200.0, DEFAULT_SUCTION_HEIGHT_MM)
+        self.suction_offset = self._spinbox(-50.0, 200.0, DEFAULT_SUCTION_OFFSET_MM)
+        self.suction_lip_r = self._spinbox(1.0, 3.0, DEFAULT_SUCTION_LIP_RADIUS_FACTOR)
+        self.suction_lip_h = self._spinbox(0.01, 1.0, DEFAULT_SUCTION_LIP_HEIGHT_FACTOR)
+        suction_layout.addRow("Radius (mm)", self.suction_radius)
+        suction_layout.addRow("Height (mm)", self.suction_height)
+        suction_layout.addRow("Offset (mm)", self.suction_offset)
+        suction_layout.addRow("Lip radius x", self.suction_lip_r)
+        suction_layout.addRow("Lip height x", self.suction_lip_h)
+        layout.addWidget(suction_group)
+
         self.view_input_btn = QPushButton("Open MuJoCo Viewer (Input)")
         self.view_input_btn.clicked.connect(self._open_input_viewer)
         layout.addWidget(self.view_input_btn)
@@ -155,6 +179,27 @@ class ArrayGui(QMainWindow):
         if latest:
             self.xml_path.setText(str(latest))
 
+    def _build_array_kwargs(self) -> dict:
+        """Collect all build_array() arguments from the GUI widgets."""
+        return dict(
+            offset_y_mm=self.offset_y.value(),
+            count=self.count.value(),
+            base_rot_deg=self.base_rot.value(),
+            tilt_x_deg=self.tilt_x.value(),
+            translate_x_mm=0.0,
+            translate_y_mm=0.0,
+            translate_z_mm=0.0,
+            rotate_x_deg=0.0,
+            rotate_y_deg=0.0,
+            rotate_z_deg=0.0,
+            attach_suction_cup=self.suction_enable.isChecked(),
+            suction_cup_radius_mm=self.suction_radius.value(),
+            suction_cup_height_mm=self.suction_height.value(),
+            suction_cup_offset_mm=self.suction_offset.value(),
+            suction_cup_lip_radius_factor=self.suction_lip_r.value(),
+            suction_cup_lip_height_factor=self.suction_lip_h.value(),
+        )
+
     def _preview_array(self) -> None:
         xml_path = self.xml_path.text().strip()
         if not xml_path:
@@ -171,20 +216,7 @@ class ArrayGui(QMainWindow):
         self._preview_xml_path = preview_xml
 
         try:
-            self._generate.build_array(
-                input_xml,
-                preview_xml,
-                self.offset_y.value(),
-                self.count.value(),
-                self.base_rot.value(),
-                self.tilt_x.value(),
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-            )
+            self._generate.build_array(input_xml, preview_xml, **self._build_array_kwargs())
         except Exception as exc:
             QMessageBox.critical(self, "Preview Failed", f"Failed to generate preview XML:\n{exc}")
             return
@@ -202,20 +234,7 @@ class ArrayGui(QMainWindow):
 
         output_xml = Path("extensions/multi-robot-array/output/robot_array.xml")
         try:
-            self._generate.build_array(
-                input_xml,
-                output_xml,
-                self.offset_y.value(),
-                self.count.value(),
-                self.base_rot.value(),
-                self.tilt_x.value(),
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-            )
+            self._generate.build_array(input_xml, output_xml, **self._build_array_kwargs())
         except Exception as exc:
             QMessageBox.critical(self, "Generate Failed", f"Failed to generate array XML:\n{exc}")
             return

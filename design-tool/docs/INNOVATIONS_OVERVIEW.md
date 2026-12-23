@@ -1,0 +1,97 @@
+# OpenSpiRobs 创新点总览
+
+相对论文 Wang / Freris / Wei, *Device* 3:100646 (arXiv:2303.09861) 的理论扩展实现清单。基线为仓库原始 `spiral.py` / `design.py` / `viz.py` / `export_cad.py`。
+
+**统计：11 项创新中已完成 7 项 · 部分完成 2 项 · 未开工 2 项 · 清单外额外 6 项 · 13 个新增模块 8,146 行非空代码 · 测试 162 passed / 7 skipped**
+
+逐项「是什么 / 为什么要改进」见 [INNOVATIONS_MEANINGS.md](INNOVATIONS_MEANINGS.md)；论文缺口与自身短板对照见 [INNOVATIONS_GAPS.md](INNOVATIONS_GAPS.md)。
+
+---
+
+## 一、11 个创新点的实现状态
+
+状态依据：是否已有可运行的独立模块 + 是否有回归测试覆盖。编号统一采用最初 11 项清单（注意：部分模块 docstring 里的 `Innovation #N` 编号有冲突，详见第四节）。
+
+| # | 创新点 | 承载模块 | 状态 | 已实现的关键产出 / 缺口 |
+|---|---|---|---|---|
+| 1 | 变螺距螺旋 `b(s)` | `variable_spiral.py` · `optimal_design.py` | 已完成 | `b(θ)/b(s)` 两种参数化；`r=a·exp(∫b)`、`solve_ivp` 弧长参数化；精确曲率公式；L-BFGS-B 反解最优 `b(s)` + Pareto 前沿 |
+| 2 | 广义螺旋族 | `spiral_family.py` | 已完成 | 对数/阿基米德/费马/lituus/代数五族统一为 `r=a·f(θ)`；等弧长归一化后比面积·填充率·最小弯曲半径；跨模块交叉验证 |
+| 3 | 双螺线 / 分段螺线 | — | 未做 | `variable_spiral` 的 `b(s)` 可传入任意可调用对象，理论上可表达分段；但无独立模块、无 C¹ 拼接约束、无分段制造验证 |
+| 4 | 完整逆运动学（缆长→形状） | `kinematics.py` · `controller.py` | 已完成 | 2 缆/3 缆闭式 IK、尖端先弯曲分配律、Jacobian、奇异位形；往返误差 `<1e-12` |
+| 5 | 工作空间解析刻画 | `workspace.py` | 已完成 | 旋转对称降维、Green 定理精确区域积分（含自交区域去重）/面积/体积/形心/内切圆；最小 `b` 反解（抓取直径、可达距离）；奇异位形与缆长映射行列式 |
+| 6 | Capstan 摩擦分布参数模型 | `mechanics.py` | 已完成 | 沿全长积分 `dT/ds=−μT·κ_c(s)`；线性+精确曲率两版、反求所需 `μ`、离散单元形式、缆长计算 |
+| 7 | 接触态曲率修正 | `mechanics.py` · `contact_stability.py` | 已完成 | Procrustes 对齐 + L-BFGS-B 求修正曲率场与接触压力；摩擦锥可行性 (SOCP)、Capstan 抓力下界、法向力不定性 |
+| 8 | 260× 自重承重真实边界 | `jamming.py` · `contact_stability.py` | 部分 | 已覆盖：自持能力、临界摩擦、包裹角阈值、抓取承载力。缺失：弹性梁应变能 + 分布摩擦 + 接触反力的耦合 BVP（真实工作域） |
+| 9 | 螺旋弹性臂波动方程 | `whipping.py` | 已完成 | 罚函数式 Cosserat 杆（绕开 DAE）、能量/耗散/内力、线性化矩阵、模态与平面性、弦波色散、屈曲临界张力、螺旋 vs 直杆对比 |
+| 10 | 任务驱动形状-控制协同设计 | `optimal_design.py` · `variable_mujoco.py` · `controller.py` | 部分 | 已覆盖：几何侧优化、RL 环境、摩擦补偿控制器。缺失：`max P_success(task)` s.t. 制造/驱动/稳定性约束的联合优化闭环与任务空间→设计空间映射 |
+| 11 | 形态-能力映射理论 | — | 未做 | 未开始：需要先定义 `(G, C)` 度量空间与可微性/Pareto 结构，目前只有零散的单点指标 |
+
+---
+
+## 二、模块规模分布（非空代码行）
+
+| 模块 | 非空行 | 角色 |
+|---|---:|---|
+| `whipping.py` | 1,388 | #9 波动动力学 |
+| `workspace.py` | 957 | #5 工作空间解析刻画 |
+| `mechanics.py` | 711 | #6 Capstan + #7 接触曲率 |
+| `innovations_panel.py` | 686 | GUI 面板 |
+| `variable_spiral.py` | 618 | #1 变螺距 `b(s)` |
+| `contact_stability.py` | 566 | #7b 抓取稳定性 |
+| `spiral_family.py` | 545 | #2 广义螺旋族 |
+| `kinematics.py` | 533 | #4 完整逆运动学 |
+| `variable_mujoco.py` | 491 | MuJoCo 导出 + RL 环境 |
+| `jamming.py` | 464 | 变刚度自锁（额外） |
+| `controller.py` | 416 | 摩擦补偿控制器 |
+| `optimal_design.py` | 388 | #1 逆问题：最优 `b(s)` |
+| `conchospiral.py` | 383 | 3D 曲率+扭转（额外） |
+| **合计** | **8,146** | 13 个新增模块 |
+
+---
+
+## 三、超出原始清单的额外实现
+
+| 主题 | 模块 | 内容 |
+|---|---|---|
+| 变刚度自锁 (jamming) | `jamming.py` | 颗粒摩擦层闭合律、卡滞力矩/刚度（含三次饱和）、滞后环、Janssen 应力饱和、自持能力 |
+| 3D 锥螺 (conchospiral) | `conchospiral.py` | Frenet-Serret 耦合曲率+扭转积分、3 缆梯形映射、三维可达性 |
+| 被动吸盘多机器人阵列 | `extensions/multi-robot-array` | 圆形阵列复制、参数化被动吸盘（杯壁/密封唇/接触 site）、GUI + CLI + 一键复现与截图（论文 Note S4 明确推迟为未来工作） |
+| 摩擦补偿控制器 | `controller.py` | 位姿→缆长规划、根部张力预放大、`FrictionCompensator` 闭环 |
+| MuJoCo + RL 环境 | `variable_mujoco.py` · `rl/` | 逐单元几何、STL/MuJoCo XML 导出、Gymnasium 风格 `SpiralArmEnv`；`rl/` 内有 PPO checkpoint 与 rollout 视频（训练脚本未入库） |
+| GUI 创新面板 | `innovations_panel.py` | 变螺距预览、Capstan 实时张力分布、控制器面板；无 PySide6 时优雅降级 |
+
+---
+
+## 四、需要注意的三件事
+
+1. **模块头注释编号冲突**：`workspace.py` 与 `jamming.py` 都标 `Innovation #5`；`mechanics.py` 与 `conchospiral.py` 都标 `#6`。本清单统一采用最初的 11 项编号，建议后续把 docstring 改成 `#7b` / `#2-3D` 消歧。
+2. **GUI 尚未接线**：`DesignTool.py`（150 KB）没有 `import spiral_robot`，13 个创新模块只能通过 Python API 使用；`innovations_panel.py`（686 行，三个子面板）可作为 `QDockWidget` 挂进主窗口，但接线代码还没写。
+3. **全部未提交**：`design-tool/` 下 13 个新模块与 `tests/` 目录、`docs/` 均为未跟踪状态，`extensions/multi-robot-array/` 另有既有改动；当前在 `main` 分支，尚未创建任何 commit。
+
+---
+
+## 五、测试覆盖
+
+Source: `design-tool/tests/*.py` · 9 个测试文件共 3,556 行 · 收集 169 项，实际 162 passed / 7 skipped（全量测试 120 秒）。
+
+| 测试文件 | 用例数 | 覆盖内容 |
+|---|---:|---|
+| `test_theory_v3.py` | 35 | T1 自锁 / T2 接触稳定性 / T3 波动动力学 |
+| `test_spiral_family.py` | 33 | #2 广义螺旋族（参数化展开） |
+| `test_workspace.py` | 28 | #5 工作空间（含新增回归） |
+| `test_innovations.py` | 20 | #1 变螺距 / #4 IK / #6 Capstan / #7 接触曲率 |
+| `test_innovations_v2.py` | 20 | 最优 `b(s)`、接触修正 v2（圆拟合 28mm→0.5mm）、自适应离散、锥螺 |
+| `test_curvature.py` | 15 | 变螺距曲率精确性（参数化展开） |
+| `test_innovations_panel.py` | 7 | GUI 面板 |
+| `test_controller.py` | 6 | 控制器 |
+| `test_variable_mujoco.py` | 5 | MuJoCo 导出 + RL |
+
+---
+
+## 六、下一步的自然候选
+
+按「理论深度 × 可发表性 × 工具复用度」排序：
+
+- 优先补 **#10** 的联合优化闭环（复用已有 RL 环境与控制器，先补 RL 训练脚本并适配 `gymnasium.spaces.Box`）；
+- 其次是 **#8** 的真实承载域 BVP（耦合弹性梁 + 分布摩擦 + 接触反力）；
+- **#3** 与 **#11** 尚未开工，其中 **#3** 可直接复用 `variable_spiral` 的可调用 `b(s)` 接口，成本最低。

@@ -5,7 +5,21 @@ import argparse
 import copy
 import math
 from pathlib import Path
+from typing import Sequence
 import xml.etree.ElementTree as ET
+
+
+# Number of decimal places used when emitting numeric values in the XML.
+_XML_DECIMALS = 9
+# MuJoCo converts STL/mesh lengths using the `scale` attribute; the design tool
+# builds the STL in millimetres, so the model is in metres when this scale is
+# applied. We use this constant everywhere we need to convert mm to m.
+_MM_TO_M = 0.001
+
+
+def _fmt(value: float) -> str:
+    """Format a float with the XML emission precision."""
+    return f"{float(value):.{_XML_DECIMALS}f}"
 
 
 def _latest_robot_xml(repo_root: Path) -> Path | None:
@@ -82,6 +96,73 @@ def _rotate_xy(x: float, y: float, deg: float) -> tuple[float, float]:
     return (x * c - y * s, x * s + y * c)
 
 
+def _find_tip_body(body: ET.Element) -> ET.Element:
+    """Return the deepest descendant body in a (single-child) body chain.
+
+    The robot XML produced by ``xml_generator.generate_mujoco_xml`` is a
+    linear chain of nested bodies (link1 -> link2 -> ... -> linkN) so the
+    "tip" body is just the deepest descendant. If a body has multiple body
+    children, the first one is followed (this matches the spiral chain in
+    practice).
+    """
+    children = [c for c in body if c.tag == "body"]
+    if not children:
+        return body
+    return _find_tip_body(children[0])
+
+
+def _build_suction_cup_body(
+    prefix: str,
+    offset_z_m: float,
+    radius_m: float,
+    height_m: float,
+    lip_radius_factor: float = 1.12,
+    lip_height_factor: float = 0.22,
+    cup_rgba: Sequence[float] = (0.10, 0.10, 0.10, 1.0),
+    lip_rgba: Sequence[float] = (0.90, 0.20, 0.20, 0.55),
+) -> ET.Element:
+    """Build a passive suction-cup child body (cylinders + contact site).
+
+    The body is positioned with its OPEN end at ``z = 0`` in its parent's
+    frame (so attaching it to the tip of linkN with offset_z_m = 0 makes
+    the cup touch the tip). The cup wall extends in the -Z direction
+    (i.e. away from the arm) for ``height_m``, with a slightly wider and
+    thinner sealing lip below it and a contact site at the very bottom.
+    """
+    cup = ET.Element("body")
+    cup.set("name", f"{prefix}suction_cup")
+    cup.set("pos", f"0 0 {_fmt(offset_z_m)}")
+
+    # Wall: cylinder along Z, top at z=0, bottom at z=-height_m.
+    # MuJoCo cylinder geom size = (radius, half-height) for type=cylinder.
+    half_h = height_m * 0.5
+    body_geom = ET.SubElement(cup, "geom")
+    body_geom.set("name", f"{prefix}suction_body")
+    body_geom.set("type", "cylinder")
+    body_geom.set("size", f"{_fmt(radius_m)} {_fmt(half_h)}")
+    body_geom.set("pos", f"0 0 {_fmt(-half_h)}")
+    body_geom.set("rgba", " ".join(_fmt(c) for c in cup_rgba))
+
+    # Sealing lip: a wider, thinner disc just below the wall.
+    lip_r = radius_m * lip_radius_factor
+    lip_h = height_m * lip_height_factor
+    lip_half_h = lip_h * 0.5
+    lip_geom = ET.SubElement(cup, "geom")
+    lip_geom.set("name", f"{prefix}suction_lip")
+    lip_geom.set("type", "cylinder")
+    lip_geom.set("size", f"{_fmt(lip_r)} {_fmt(lip_half_h)}")
+    lip_geom.set("pos", f"0 0 {_fmt(-height_m - lip_half_h)}")
+    lip_geom.set("rgba", " ".join(_fmt(c) for c in lip_rgba))
+
+    # Contact site at the bottom of the lip (the "sealing plane").
+    site = ET.SubElement(cup, "site")
+    site.set("name", f"{prefix}suction_contact")
+    site.set("pos", f"0 0 {_fmt(-height_m - lip_h)}")
+    site.set("size", _fmt(radius_m))
+
+    return cup
+
+
 def build_array(
     input_xml: Path,
     output_xml: Path,
@@ -95,6 +176,14 @@ def build_array(
     rotate_x_deg: float = 0.0,
     rotate_y_deg: float = 0.0,
     rotate_z_deg: float = 0.0,
+    attach_suction_cup: bool = False,
+    suction_cup_radius_mm: float = 12.0,
+    suction_cup_height_mm: float = 4.0,
+    suction_cup_offset_mm: float = 0.0,
+    suction_cup_lip_radius_factor: float = 1.12,
+    suction_cup_lip_height_factor: float = 0.22,
+    suction_cup_rgba: Sequence[float] = (0.10, 0.10, 0.10, 1.0),
+    suction_cup_lip_rgba: Sequence[float] = (0.90, 0.20, 0.20, 0.55),
 ) -> None:
     tree = ET.parse(input_xml)
     root = tree.getroot()
@@ -198,6 +287,25 @@ def build_array(
             _prefix_names(cloned, prefix)
             wrapper.append(cloned)
 
+        # Attach a passive suction cup to the deepest body (the tip) of this
+        # robot so every arm in the array gets one. We don't move the cup
+        # along Z by default (offset_z_m = 0), so the cup's open end sits at
+        # the same z as the linkN origin; the user can add a positive
+        # ``suction_cup_offset_mm`` to leave a small gap.
+        if attach_suction_cup:
+            tip_body = _find_tip_body(wrapper)
+            cup = _build_suction_cup_body(
+                prefix=prefix,
+                offset_z_m=-suction_cup_offset_mm * _MM_TO_M,
+                radius_m=suction_cup_radius_mm * _MM_TO_M,
+                height_m=suction_cup_height_mm * _MM_TO_M,
+                lip_radius_factor=suction_cup_lip_radius_factor,
+                lip_height_factor=suction_cup_lip_height_factor,
+                cup_rgba=suction_cup_rgba,
+                lip_rgba=suction_cup_lip_rgba,
+            )
+            tip_body.append(cup)
+
         # Copy tendons/actuators with prefix
         if tendon is not None and new_tendon is not None:
             for t in tendon:
@@ -249,6 +357,19 @@ def main() -> None:
     parser.add_argument("--rotate-x-deg", type=float, default=0.0, help="Global X rotation (deg)")
     parser.add_argument("--rotate-y-deg", type=float, default=0.0, help="Global Y rotation (deg)")
     parser.add_argument("--rotate-z-deg", type=float, default=0.0, help="Global Z rotation (deg)")
+    parser.add_argument("--attach-suction-cup", action="store_true",
+                        help="Attach a passive suction cup to the tip of every robot in the array.")
+    parser.add_argument("--suction-cup-radius-mm", type=float, default=12.0,
+                        help="Suction-cup wall radius (mm).")
+    parser.add_argument("--suction-cup-height-mm", type=float, default=4.0,
+                        help="Suction-cup wall height (mm).")
+    parser.add_argument("--suction-cup-offset-mm", type=float, default=0.0,
+                        help="Extra gap (mm) between the robot tip and the cup's open end. "
+                             "Positive values push the cup further away from the tip.")
+    parser.add_argument("--suction-cup-lip-radius-factor", type=float, default=1.12,
+                        help="Lip radius as a multiple of the wall radius (e.g. 1.12 = 12 percent wider).")
+    parser.add_argument("--suction-cup-lip-height-factor", type=float, default=0.22,
+                        help="Lip height as a fraction of the wall height.")
 
     args = parser.parse_args()
     if not args.input:
@@ -267,6 +388,12 @@ def main() -> None:
         args.rotate_x_deg,
         args.rotate_y_deg,
         args.rotate_z_deg,
+        attach_suction_cup=args.attach_suction_cup,
+        suction_cup_radius_mm=args.suction_cup_radius_mm,
+        suction_cup_height_mm=args.suction_cup_height_mm,
+        suction_cup_offset_mm=args.suction_cup_offset_mm,
+        suction_cup_lip_radius_factor=args.suction_cup_lip_radius_factor,
+        suction_cup_lip_height_factor=args.suction_cup_lip_height_factor,
     )
     print(f"Wrote: {args.output}")
 

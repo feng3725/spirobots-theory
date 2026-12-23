@@ -1,0 +1,550 @@
+# OpenSpiRobs Innovations
+
+This document covers the theoretical extensions added on top of the
+original SpiRobs toolkit (`spiral_robot/spiral.py`, `spiral_robot/design.py`).
+
+| # | Innovation | Module | Key Function |
+|---|---|---|---|
+| 1 | Variable-pitch `b(s)` generalized spiral | `variable_spiral.py` | `sample_arc_length_spiral`, `sample_generalized_spiral` |
+| 2 | Generalized spiral families (is the log spiral optimal?) | `spiral_family.py` | `family_by_name`, `family_landscape`, `compare_families` |
+| 4 | Complete inverse kinematics (cable → shape) | `kinematics.py` | `inverse_kinematics_2cable`, `inverse_kinematics_3cable` |
+| 6 | Capstan friction distributed-parameter model | `mechanics.py` | `solve_capstan_tension`, `required_mu_for_tension_ratio` |
+| 7 | Contact-state curvature correction | `mechanics.py` | `contact_curvature_correction` |
+
+The original API (`sample_spiral`, `log_spiral_r`, `forward_design`,
+`inverse_design`) is preserved unchanged.  All new functions live in
+the `spiral_robot` package and are exported from the top level.
+
+Run the test suite to verify the implementation:
+
+```bash
+cd design-tool
+python -m pytest tests/ -q
+```
+
+Expected output: 162 passed, 7 skipped.
+
+---
+
+## Curvature of a variable-pitch spiral
+
+**The exact formula.** For a polar curve `r(θ)` the curvature is
+
+```
+κ = (r² + 2r'² − r·r'') / (r² + r'²)^{3/2}
+```
+
+Writing the pitch as `b = r'/r` (so `dr/dθ = b·r`) this becomes
+
+```
+κ = (1 + b² − db/dθ) / (r·(1 + b²)^{3/2})
+```
+
+For a **constant** pitch `db/dθ = 0` and this reduces to the paper's
+`κ = 1/(r·√(1+b²))`.  For a **varying** pitch the derivative term
+does not vanish and must be kept.
+
+The `db/dθ` term is what the shorthand `κ = sin(ψ)/r` silently drops:
+that identity holds only when the polar tangent angle `ψ` is
+constant, i.e. only for the log spiral.  Dropping it misreports the
+curvature of a variable-pitch arm by tens of percent (up to ~80% for
+a steep pitch taper), and that error then propagates into the capstan
+tension model (#6) and the contact-state corrector (#7), both of which
+consume `spiral.kappa`.
+
+`variable_spiral.py` and `optimal_design.py` now use the exact
+formula.  Where the pitch is given as `b(s)` rather than `b(θ)`, the
+derivative is converted with `ds/dθ = r·√(1+b²)`:
+
+```
+db/dθ = (db/ds)·r·√(1+b²)
+```
+
+**Verification.** `tests/test_curvature.py` checks the reported
+curvature against a 4th-order finite-difference curvature computed
+from the sampled Cartesian curve — an independent code path that does
+not assume either formula.  Constant-pitch profiles reproduce the
+paper's closed form to 1e-12; varying-pitch profiles match finite
+differences to ~1e-6.
+
+---
+
+## Innovation #1 — Variable-pitch `b(s)` generalized spiral
+
+**What it is.** The original log spiral `r(θ) = a·e^{bθ}` has a single
+constant pitch `b`.  This constrains every unit of the arm to have the
+same polar tangent angle, which couples load capacity (favored by large
+`b`) to dexterity (favored by small `b`).  We relax this by allowing
+`b` to vary along the curve.
+
+**Two parameterizations are supported:**
+
+* `b(θ)` — pitch as a function of the polar angle.  Use
+  `sample_generalized_spiral(a, b_of_theta, theta_start, theta_end, dtheta)`.
+  Direct integration in the original polar form:
+  `r(θ) = a · exp(∫ b(τ) dτ)`, `ds/dθ = r·√(1 + b²)`.
+  Trapezoidal-rule accuracy in `log r` is O(dθ²).
+
+* `b(s)` — pitch as a function of arc length.  Use
+  `sample_arc_length_spiral(b_of_s, r0, theta0, s_max, ds)`.  This is
+  the engineering-friendly form: you specify the desired `b` at the root
+  and tip and the integrator solves the coupled ODE
+  `dr/ds = b/√(1+b²)`, `dθ/ds = 1/(r·√(1+b²))` with `scipy.integrate.solve_ivp`.
+
+**Convenience constructors for common profiles:**
+
+```python
+from spiral_robot import linear_b_of_s_with_length, clamped_b_of_s
+
+# Linear profile from b=0.30 at the root to b=0.10 at the tip
+b_fn = linear_b_of_s_with_length(b_root=0.30, b_tip=0.10, total_length=0.10)
+
+# Clamped to [b_min, b_max] (robust against bad user input)
+b_fn = clamped_b_of_s(b_root=0.30, b_tip=0.10, total_length=0.10)
+```
+
+**Key properties computed at every grid point:** polar angle `θ`, arc
+length `s`, radius `r`, Cartesian `(x, y)`, local pitch `b`, local
+curvature `κ`, polar tangent angle `ψ`.
+
+**Backward compatibility.** For constant `b`, the output exactly
+matches `sample_spiral(a, b, …)` (verified to within 1e-14 relative
+error in the test suite).
+
+**Use cases.**
+
+* Decoupling load capacity from dexterity: large `b` at the root for
+  stiffness, small `b` at the tip for fine contact.
+* Non-uniform discretization: small `b` regions can be sampled more
+  finely, large `b` regions more coarsely, with `dθ` adapted to the
+  local curvature.
+
+---
+
+## Innovation #2 — Generalized spiral families
+
+**What it is.** The paper's curve is the logarithmic spiral
+`r = a·e^{bθ}`.  A natural question is whether that family is actually
+the right one for a cable-driven spiral arm, or whether another
+classical spiral dominates it.  This module answers that by putting
+the candidate families on equal footing.
+
+**Families implemented.**  All are written in the common form
+`r(θ) = a·f(θ; shape)`, so one scale factor `a` controls the size and
+every family can be normalized to a common arc length — which is the
+only way the comparison is fair, since a bigger curve is trivially
+better at everything.
+
+| Family | Form | Shape parameter |
+|---|---|---|
+| logarithmic | `r = a·e^{bθ}` | `b` |
+| archimedean | `r = a·(1 + c·θ)` | `c` |
+| fermat | `r = a·√θ`  (`r² = a²θ`) | — |
+| lituus | `r = a/θ`  (hyperbolic) | — |
+| algebraic | `r = a·θ^k` | `k` |
+
+**Closed-form geometry.**  With `f`, `f'`, `f''` known per family:
+
+```
+ds/dθ   = a·√(f² + f'²)
+κ       = (f² + 2f'² − f·f'') / (a·(f² + f'²)^{3/2})
+ψ       = atan2(f, f')
+```
+
+The curvature reduces to the paper's `1/(r√(1+b²))` for the log
+spiral, which is what makes the comparison trustworthy.
+
+**Reuse of the existing machinery.**  The pitch of any family is
+`b_eff(θ) = f'(θ)/f(θ)`, so every family can be fed to the existing
+`sample_generalized_spiral` integrator.  The module therefore
+cross-validates two independent code paths — the closed-form family
+geometry and the generic `b(θ)` integrator — and the test suite
+requires them to agree (`tests/test_spiral_family.py`).  For the log
+spiral they agree to 1e-12; for the other families to ~5e-5, which is
+the generic integrator's own discretization error.
+
+**Usage:**
+
+```python
+from spiral_robot import (
+    family_by_name, family_metrics, compare_families,
+    family_landscape, pareto_front,
+)
+
+# One family at a prescribed arc length.
+fam = family_by_name("logarithmic", 0.5)
+met = family_metrics(fam, theta_start=0.0, theta_end=4*math.pi,
+                     total_length=0.10)
+print(met.area_enclosed, met.fill_ratio, met.min_bend_radius)
+
+# Compare several families at the SAME arc length.
+rows = compare_families(
+    [("logarithmic", 0.2), ("logarithmic", 0.8), ("archimedean", 0.6),
+     ("fermat", 0.0), ("lituus", 0.0), ("algebraic", 1.0)],
+    theta_start=0.05, theta_end=4*math.pi, total_length=0.10,
+)
+
+# Pareto front: most enclosed area at the smallest peak curvature
+# (i.e. the gentlest minimum bend radius).
+front = pareto_front(rows, [("area_enclosed", True), ("kappa_max", False)])
+```
+
+**Metrics.**  `family_metrics` reports, at a fixed arc length:
+`r_min`, `r_max`, `radial_growth`, `area_enclosed` (the geometrically
+enclosed region, reusing the exact region integrals from
+`workspace.py`), `fill_ratio`, `kappa_min`/`kappa_max`/`kappa_mean`,
+`min_bend_radius`, and `turns`.
+
+**The landscape.**  `family_landscape` sweeps the shape parameter of
+every family at a common arc length and returns one row per
+(family, shape) pair — the "performance landscape" of this innovation,
+ready to be plotted or reduced to a Pareto front.
+
+**Use cases.**
+
+* Answering "is the log spiral optimal?" with numbers rather than
+  assertion.
+* Choosing a curve family for a design whose objective is enclosed
+  area, minimum bend radius, or compactness, rather than self-
+  similarity per se.
+* Providing alternative pitch profiles for the `b(s)` machinery of
+  innovation #1: each family's `b_eff(θ)` is a valid variable-pitch
+  profile.
+
+---
+
+## Innovation #4 — Complete inverse kinematics
+
+**What it is.** The original toolkit provides only the *geometric*
+forward map: `(a, b, q₀) → shape`.  It does not provide:
+
+* The cable-length → shape map (inverse kinematics, IK).
+* The cable-velocity → joint-velocity map (Jacobian).
+* A forward map from joint angles to end-effector pose.
+
+This module fills those gaps for the discretized, log-spiral arm
+with either 2 cables (planar, 1 DOF bend) or 3 cables (3-D, 2 DOF bend).
+
+**Conceptual model.** The arm is a chain of `N` rigid units connected
+by virtual joints.  Each unit `i` has a bend angle `φᵢ` that can range
+from 0 (straight) to `Δθ` (the nominal per-unit bend of the log spiral).
+The total bend `θ_c = Σ φᵢ`.  A cable on the convex side of the arm at
+perpendicular distance `d` from the neutral axis has length
+`l = L₀ + d · θ_c`.  For 2 cables on opposite sides:
+`l_top = L₀ + d·θ_c`, `l_bottom = L₀ − d·θ_c`.
+
+**Tip-first bending model.** During packing, the tip unit bends first,
+then the next, propagating toward the root.  This is the physically
+realistic mode and is the one implemented in
+`_tip_first_bend_distribution`.
+
+**2-cable IK (planar):**
+
+```python
+from spiral_robot import ArmGeometry, inverse_kinematics_2cable
+
+arm = ArmGeometry(n_units=12, a=0.005, b=0.22,
+                  dtheta=math.pi/6, cable_offset=0.0025)
+l0 = arm.total_length
+ik = inverse_kinematics_2cable(arm, l_top=l0 + 0.005, l_bottom=l0 - 0.005)
+# ik.phi          : per-unit bend angles (length N)
+# ik.theta_c      : total bend (rad)
+# ik.points       : (N+1, 2) end-of-unit positions
+# ik.tangents     : (N+1,) tangent angles
+# ik.cable_lengths: (2,) recovered cable lengths
+# ik.reachable    : bool
+# ik.notes        : diagnostic string
+```
+
+The total bend is recovered exactly:
+`θ_c = (l_top − l_bottom) / (2d)`.  Round-trip error vs. forward
+kinematics is below 1e-12.
+
+**3-cable IK (3-D):** Three cables at 0°, 120°, 240° around the
+backbone.  Given three cable lengths, recover both the total bend
+`θ_c` and the in-plane bend direction `α`:
+
+```python
+from spiral_robot import inverse_kinematics_3cable
+ik = inverse_kinematics_3cable(arm, np.array([l0 + 0.001, l0, l0 - 0.001]))
+# ik.theta_c : total bend
+# ik.alpha   : in-plane direction
+```
+
+**Jacobians (velocity kinematics):**
+
+```python
+J2 = jacobian_2cable(arm, phi)  # shape (2, N)
+J3 = jacobian_3cable(arm, phi, alpha)  # shape (3, N)
+```
+
+For 2 cables, the Jacobian has rank 1 (only 1 DOF in the plane), so it
+is singular — this is expected and is the reason 3-cable configurations
+are needed for full 3-D control.
+
+**Use cases.**
+
+* Closed-loop shape control: read cable lengths from encoders,
+  reconstruct the shape via IK, compare to a target.
+* Trajectory planning: generate a sequence of cable-length commands
+  that produces a desired sequence of shapes (via the FK map).
+* Workspace analysis: sweep `θ_c` over `[0, max_total_bend]` to
+  characterize the reachable set of the arm.
+
+---
+
+## Innovation #6 — Capstan friction distributed-parameter model
+
+**What it is.** The original paper analyzes cable friction only for the
+discrete unit-by-unit case.  This module provides a continuous,
+distributed-parameter model that lets you predict tension at any
+point along the arm, design the friction coefficient to achieve a
+desired tip tension, and explain the non-uniform deformation seen
+under uniform cable pull.
+
+**Equation.**  The capstan equation
+`dT/ds = −μ(s) · T(s) · κ_c(s)` is integrated numerically along the
+backbone, where `κ_c(s) = κ_b(s) · (1 + d·κ_b(s))` is the cable's
+curvature at perpendicular offset `d` from the neutral axis (linear
+approximation; the exact nonlinear form
+`κ_c = κ_b / (1 − d·κ_b)` is also available via
+`solve_capstan_tension_exact`).
+
+**Forward solve (root tension → tip tension):**
+
+```python
+from spiral_robot import solve_capstan_tension
+import numpy as np
+
+s = np.linspace(0, 0.10, 1000)         # arc-length grid (m)
+kappa = np.linspace(0, 50, 1000)       # backbone curvature
+res = solve_capstan_tension(
+    root_tension=10.0,                 # N at the motor
+    s_grid=s,
+    kappa_b=kappa,
+    mu_const=0.1,                      # cable-body friction
+    cable_offset=0.002,                # m, perpendicular distance
+)
+print(res.tip_tension, res.efficiency)
+# res.s, res.tension, res.cumulative_wrap, res.kappa_c are arrays
+```
+
+**Inverse solve (target tip tension → required μ):**
+
+```python
+from spiral_robot import required_mu_for_tension_ratio
+mu = required_mu_for_tension_ratio(s, kappa, tension_ratio=0.5)
+# mu such that solve_capstan_tension(...) gives T(L)/T(0) = 0.5
+```
+
+**Discrete form for the unit-by-unit case:**
+
+```python
+from spiral_robot import capstan_discrete
+T = capstan_discrete(root_tension=10.0,
+                     bend_angles_rad=np.array([0.1, 0.2, 0.3]),
+                     mu=0.1)
+# T[0] is the root tension, T[i+1] is the tension at the exit of unit i.
+```
+
+**Cable path length** (independent of capstan, useful for IK):
+
+```python
+from spiral_robot import compute_cable_path_length
+res = compute_cable_path_length(s, kappa, cable_offset=0.002)
+# res.cable_length, res.elongation, res.total_wrap_angle
+```
+
+**Use cases.**
+
+* **Motor sizing.** Pick `T(0)` large enough that `T(L)` exceeds the
+  required contact force, accounting for friction loss.
+* **Co-design of cable routing.** For a given arm shape, find the
+  minimum-friction cable sheathing that still achieves the target
+  tip tension.
+* **Explaining non-uniform deformation.** Even with a constant
+  motor pull, the tension attenuates from root to tip; this means the
+  bend in the tip unit is "delayed" relative to the root.  The model
+  quantifies this delay.
+
+---
+
+## Innovation #7 — Contact-state curvature correction
+
+**What it is.** The original paper proves that the *fully packed* state
+is a log spiral with linearly varying curvature.  It does not model the
+*contact* state — what happens when the arm is constrained to follow
+an object's contour.
+
+This module solves a constrained optimization that finds the modified
+curvature field `κ(s) = κ₀(s) + Δκ(s)` and the contact pressure
+distribution `p(s)` such that:
+
+1. The integrated arm path matches the object contour in the contact
+   region.
+2. Outside the contact region, `κ(s) → κ₀(s)` smoothly.
+3. `p(s) ≥ 0` everywhere (no-penetration).
+4. The total force and moment are consistent with the applied load.
+
+**Usage:**
+
+```python
+from spiral_robot import (
+    sample_generalized_spiral, contact_curvature_correction
+)
+import math
+
+spiral = sample_generalized_spiral(a=0.005, b=0.22,
+                                   theta_start=0.0,
+                                   theta_end=4*math.pi,
+                                   dtheta=math.pi/6)
+res = contact_curvature_correction(
+    kappa_unperturbed=np.array(spiral.kappa),
+    s_grid=np.array(spiral.s),
+    object_shape="circle",        # "circle" | "line" | "sine"
+    object_radius=0.05,           # m
+    object_length=0.10,          # arc length of the object
+    contact_arc_length=spiral.s[-1] / 2.0,  # half the arm contacts
+    regularize_weight=1e-4,       # smoothness penalty
+    max_iters=200,
+)
+# res.kappa_corrected : the modified curvature field
+# res.actual_x, res.actual_y : the arm path under correction
+# res.pressure        : contact pressure distribution
+# res.total_force, res.total_moment : integrated loads
+# res.fit_error       : RMS path error in the contact region
+# res.converged       : whether L-BFGS-B converged
+```
+
+**Object shapes supported:**
+
+* `circle` — arc of a circle of radius `object_radius` subtending
+  `object_length / object_radius` radians.  This is the geometrically
+  most natural case for wrapping.
+* `line` — straight line of length `object_length` (degenerate; the
+  model has limited ability to "unwind" the spiral, but the algorithm
+  still runs and reports a valid result).
+* `sine` — sinusoidal contour of wavelength `object_length` and
+  amplitude `object_radius`.
+
+**Limitations.**
+
+* The model is local: `Δκ(s)` is parameterized over the grid and
+  optimized by L-BFGS-B.  There is no guarantee of a global optimum.
+* The contact region's start and length are user-specified, not
+  detected automatically.  Future work: automatic detection from
+  sensor feedback.
+* The line case is geometrically degenerate; the optimizer may find
+  a local minimum that does not match the line.  The circle and sine
+  cases work well.
+
+**Use cases.**
+
+* **Grasp planning.** Given a target object, compute the contact
+  pressure distribution and the modified arm shape.  Use the
+  computed force/moment to decide whether the arm can hold the
+  object against the expected external load.
+* **Stability analysis.** The modified curvature field is the
+  *actual* state of the arm during grasping; the original log
+  spiral is only the unperturbed reference.  The difference between
+  the two is a measure of how "hard" the arm is pressing.
+
+---
+
+## How the four innovations compose
+
+The four modules are designed to be used together.  A typical
+analysis pipeline:
+
+1. **Design** (`design.py`): given `(w_root, w_tip, L)`, recover
+   `(a, b, q₀)` of the unperturbed log spiral.
+
+2. **Generalize** (`variable_spiral.py`): if the application needs
+   non-uniform properties, replace constant `b` with a `b(s)`
+   profile and re-sample.
+
+3. **Mechanics** (`mechanics.py`): given the arm's curvature field
+   (step 1 or 2), compute the capstan tension distribution
+   (innovation #6) and the contact-state curvature correction
+   (innovation #7).
+
+4. **Kinematics** (`kinematics.py`): given the cable lengths
+   (from a controller or trajectory), compute the arm's shape
+   (innovation #4).  Use the Jacobian to design velocity-level
+   controllers or to map motor commands to joint angles.
+
+5. **Controller** (`controller.py`): given a *target* end-effector pose
+   `(θ_c, α)`, plan the cable commands AND the motor root tension,
+   pre-amplifying it for friction compensation so the tip tension
+   meets the requirement.  Includes a `FrictionCompensator` that
+   closes the loop on observed tip tension.
+
+A worked example is in `tests/test_innovations.py` (see the
+`main()` function).
+
+---
+
+## GUI integration (`innovations_panel.py`)
+
+The innovations are bundled into a Qt panel (`InnovationsPanel`)
+that can be dropped into the existing DesignTool window as a
+`QDockWidget` or run standalone:
+
+```python
+from spiral_robot import InnovationsPanel, InnovationsState
+state = InnovationsState(
+    variable_pitch_enabled=True,
+    b_root=0.30, b_tip=0.10,
+    mu=0.1, root_tension=1.0,
+    controller_n_cables=2,
+    target_theta_c_deg=180.0,
+)
+panel = InnovationsPanel(state)
+panel.show()
+```
+
+Three sub-panels are provided:
+
+* **Variable Pitch** — sliders for `b_root` and `b_tip`, with a live
+  preview of the resulting `b(s)` profile and the unfolded arm
+  geometry.
+* **Capstan Preview** — sliders for `μ`, root tension, and cable
+  offset `d`.  The panel re-solves the capstan equation live and
+  plots the resulting tension distribution along the arm, plus
+  summary diagnostics (tip tension, efficiency, total wrap angle).
+* **Controller** — sliders for target `θ_c`, `α`, and tip tension.
+  The panel plans cable commands and shows the friction-compensated
+  root tension live.
+
+The panel is **optional**: if PySide6 is not installed, the module
+imports cleanly but the GUI widgets are stubs.  All other
+functionality (tests, RL env, controller) works headlessly.
+
+---
+
+## Variable-b MuJoCo + RL training (`variable_mujoco.py`)
+
+Generates per-unit geometry for a variable-pitch arm and exports
+both an ASCII STL mesh and a MuJoCo XML chain suitable for
+simulation:
+
+```python
+from spiral_robot import build_variable_b_arm, export_variable_arm_xml
+
+arm = build_variable_b_arm(
+    a=0.005, b_root=0.30, b_tip=0.10,
+    n_units=10, total_length=0.10,
+)
+export_variable_arm_xml(arm, "spiral.xml")
+```
+
+The arm geometry is derived from a linear `b(s)` profile (you can
+plug in any callable).  Per-unit radii, widths, and bend angles are
+computed from the integrated arc-length spiral.
+
+A minimal Gymnasium-style RL environment is also provided
+(`SpiralArmEnv`) for prototyping control policies without a full
+MuJoCo dependency.  It uses the closed-form 2-cable FK + tip-first
+bend distribution as the dynamics model.
+
+---
