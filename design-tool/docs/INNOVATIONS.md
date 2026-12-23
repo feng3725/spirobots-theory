@@ -303,12 +303,15 @@ desired tip tension, and explain the non-uniform deformation seen
 under uniform cable pull.
 
 **Equation.**  The capstan equation
-`dT/ds = −μ(s) · T(s) · κ_c(s)` is integrated numerically along the
-backbone, where `κ_c(s) = κ_b(s) · (1 + d·κ_b(s))` is the cable's
-curvature at perpendicular offset `d` from the neutral axis (linear
-approximation; the exact nonlinear form
-`κ_c = κ_b / (1 − d·κ_b)` is also available via
-`solve_capstan_tension_exact`).
+`dT/ds = −μ(s) · T(s) · κ_b(s)` is integrated numerically along the
+backbone.  The cable at offset `d` is a parallel (offset) curve: its own
+curvature is `κ_c = κ_b / (1 − d·κ_b)` but its length element is
+`(1 − d·κ_b) ds`, so `κ_c ds_c = κ_b ds` and the wrap angle is the
+backbone's turning angle for any `d` (the sum of the joint angles on a
+discrete arm, as in `capstan_discrete`).  `kappa_c` is still reported
+(first-order form here, exact form via `solve_capstan_tension_exact`),
+but it does not enter the friction.  Earlier versions integrated `κ_c`
+over the backbone length, which overstated the wrap by `1 + d·κ_b`.
 
 **Forward solve (root tension → tip tension):**
 

@@ -21,28 +21,24 @@ the criterion.
 We implement it as a second-order cone feasibility problem, solved with
 SLSQP, and derive two closed-form results that need no solver:
 
-  *  **Capstan grip lower bound.**  The capstan equation gives
-     T(tip)/T(root) = exp(-mu alpha) for total wrap angle alpha.  Force
-     balance on a differential element gives dT = mu N dtheta, so
+  *  **Capstan normal force.**  For a tensioned member wrapped on the
+     object by a total angle alpha, at the point of slip, the capstan
+     equation gives T(tip)/T(root) = exp(-mu alpha).  An element dtheta
+     presses on the object with dN = T dtheta, and friction changes the
+     tension by dT = -mu dN, so the total normal force is
 
-         N_total >= T_root * (exp(mu * alpha) - 1) / mu
+         N_total = (T_root - T_tip) / mu = T_root * (1 - exp(-mu * alpha)) / mu
 
-     This is a LOWER BOUND on the total normal force the object must
-     supply, and it grows **exponentially** in the wrap angle.  This is
-     the key design result: the spiral's self-wrapping geometry buys
-     grip exponentially, and the arm can wrap to alpha = 2*pi*n for free
-     simply by coiling more.
+     It grows with the wrap angle but saturates at T_root / mu: at
+     mu = 0.5 one full turn already gives 96 % of it, so coiling further
+     buys almost nothing.  (`required_normal_force`)
 
-  *  **Wrap-angle threshold for self-locking.**  Setting
-     N_total = 0 (a load-free object held only by friction) requires
-     T_root = 0, so a passive arm cannot self-lock a free object.  But
-     for a given load F applied at the wrap centre, gripping needs
+  *  **Wrap angle for a given load** (called the self-locking angle in
+     the docs).  Asking that N_total reach a load F gives
 
          alpha >= -ln(1 - mu F / T_root) / mu
 
-     So there is a critical wrap angle above which the grip is
-     load-capacity-limited rather than strength-limited.  This is
-     finite only while mu F < T_root.
+     which is finite only while mu F < T_root.  (`critical_wrap_angle`)
 
 The solver-based feasibility test then answers the practical question:
 for a *given* wrap geometry and cable tensions, is the margin positive,
@@ -88,13 +84,13 @@ def capstan_ratio(alpha: float, mu: float) -> float:
 
 
 def required_normal_force(T_root: float, alpha: float, mu: float) -> float:
-    """Minimum total normal force needed to hold a free object.
+    """Total normal force of a tensioned member wrapped by alpha, at slip.
 
-    Derived from dT = mu N dtheta integrated over the wrap, using the
-    capstan relation for T:
+    An element dtheta presses with dN = T dtheta and friction changes the
+    tension by dT = -mu dN; with the capstan relation for T:
 
         N_total = (T_root - T_tip) / mu
-                = T_root * (1 - exp(-mu alpha)) / mu
+                = T_root * (1 - exp(-mu alpha)) / mu   <=  T_root / mu
 
     Note this is the force the OBJECT exerts on the arm.  It is zero
     only if T_root = 0, i.e. a passive arm cannot hold a weightless
@@ -110,7 +106,7 @@ def critical_wrap_angle(load: float, T_root: float, mu: float) -> float:
 
     Solving required_normal_force(T_root, alpha, mu) = load for alpha:
 
-        alpha* = ln(1 + mu * load / T_root) / mu
+        alpha* = -ln(1 - mu * load / T_root) / mu
 
     This is the practical design number: coil the arm until the wrap
     reaches alpha* and the grip becomes load-capacity-limited.

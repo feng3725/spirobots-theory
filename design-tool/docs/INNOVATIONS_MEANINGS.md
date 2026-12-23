@@ -45,13 +45,13 @@ Note S4 明确把吸盘推迟为未来工作。下面 11 项 + 6 项额外实现
 
 ### #6 Capstan 摩擦分布参数模型 — 已完成
 
-**是什么**：沿全长积分 `dT/ds=−μ(s)T(s)κ_c(s)`，其中 `κ_c=κ_b(1+dκ_b)`（另提供精确非线性版）；给出 `T(s)`、累计包角、效率、反求目标张力比所需 `μ`、离散单元版与缆路长度。模块：`mechanics.py`。
+**是什么**：沿全长积分 `dT/ds=−μ(s)T(s)κ(s)`。缆和中心线平行，缆转过的角度就是中心线转过的角度，所以包角是 `∫κ ds`（离散臂上就是各关节角之和），与缆到中心线的距离 d 无关（之前的版本用 `κ_c=κ_b(1+dκ_b)` 沿中心线弧长积分，包角多算了 `1+dκ` 倍）；给出 `T(s)`、累计包角、效率、反求目标张力比所需 `μ`、离散单元版与缆路长度。模块：`mechanics.py`。
 
 **为什么要改**：论文 Note S2 明确写道「we ignore the elastic force exerted from the elastic layer, the friction between the cable and the body, and the deformation of the units: the extreme case analyzed here is thus a theoretical upper bound on the load value」；摩擦只以 MuJoCo tendon 的 `frictionloss=0.1` 常数存在，没有沿弧长的解析模型。没有它就无法做电机选型、无法解释统一拉缆下根部先弯/尖端滞后的非均匀变形，也无法给控制器做根部张力预放大。
 
 ### #7 接触态曲率修正 — 已完成
 
-**是什么**：两层实现：① 给定物体轮廓，用 Procrustes 对齐 + L-BFGS-B 求修正曲率场 `Δκ(s)` 与接触压力 `p(s)`（圆拟合误差 28 mm → <1 mm）；② 把接触稳定性写成摩擦锥可行性 (SOCP)，导出 Capstan 抓力下界 `N_total ≥ T_root(e^{μα}−1)/μ` 与自锁临界包角 `α ≥ −ln(1−μF/T_root)/μ`。模块：`mechanics.py`、`contact_stability.py`。
+**是什么**：两层实现：① 给定物体轮廓，用 Procrustes 对齐 + L-BFGS-B 求修正曲率场 `Δκ(s)` 与接触压力 `p(s)`（圆拟合误差 28 mm → <1 mm）；② 把接触稳定性写成摩擦锥可行性 (SOCP)，导出 Capstan 法向力 `N_total = T_root(1−e^{−μα})/μ`（随包角增大，但上限是 `T_root/μ`，不是指数增长）与给定载荷所需包角 `α ≥ −ln(1−μF/T_root)/μ`。模块：`mechanics.py`、`contact_stability.py`。
 
 **为什么要改**：论文证明全卷曲态中心线是对数螺线，但 Note S2 Eq.12/13 把抓取简化为「损失一段有效长度」，没有求接触后臂的真实形状、接触压力分布，也没回答「它到底抓得住还是会滑脱」。现实中臂压在物体上必须改变曲率；摩擦锥判据把「存在一组可行接触力」作为稳定性条件，才能真正评估抓取裕度与载荷极限。
 
