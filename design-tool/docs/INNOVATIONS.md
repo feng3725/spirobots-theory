@@ -7,7 +7,7 @@ original SpiRobs toolkit (`spiral_robot/spiral.py`, `spiral_robot/design.py`).
 |---|---|---|---|
 | 1 | Variable-pitch `b(s)` generalized spiral | `variable_spiral.py` | `sample_arc_length_spiral`, `sample_generalized_spiral` |
 | 2 | Generalized spiral families (is the log spiral optimal?) | `spiral_family.py` | `family_by_name`, `family_landscape`, `compare_families` |
-| 4 | Complete inverse kinematics (cable → shape) | `kinematics.py` | `inverse_kinematics_2cable`, `inverse_kinematics_3cable` |
+| 4 | Complete inverse kinematics (cable → shape) | `tendon_statics.py`, `kinematics.py` | `inverse_kinematics_elastic`, `tendon_equilibrium`; geometric: `inverse_kinematics_2cable`, `inverse_kinematics_3cable` |
 | 6 | Capstan friction distributed-parameter model | `mechanics.py` | `solve_capstan_tension`, `required_mu_for_tension_ratio` |
 | 7 | Contact-state curvature correction | `mechanics.py` | `contact_curvature_correction` |
 
@@ -22,7 +22,9 @@ cd design-tool
 python -m pytest tests/ -q
 ```
 
-Expected output: 162 passed, 7 skipped.
+Expected output: 187 passed, 7 skipped (the 7 are GUI tests that need
+PySide6; the MuJoCo tests in `test_tendon_statics.py` skip without
+`mujoco`).
 
 ---
 
@@ -225,6 +227,103 @@ forward map: `(a, b, q₀) → shape`.  It does not provide:
 This module fills those gaps for the discretized, log-spiral arm
 with either 2 cables (planar, 1 DOF bend) or 3 cables (3-D, 2 DOF bend).
 
+There are two models.  `tendon_statics.py` computes the shape from the
+statics of the chain and is the one to use for the 2-cable arm.
+`kinematics.py` is the original geometric model (one cable offset,
+tip-first bending); it stays for the 3-cable arm and for the modules that
+call it (`controller.py`, `workspace.py`).
+
+### Elastic statics (`tendon_statics.py`)
+
+**Model.** The arm is what the design tool exports to MuJoCo: rigid
+units, unit 0 the largest at the root, joined by hinges with springs
+`k_j` (the export scales `k_j ∝ s_j²` with the unit size `s_j`) and
+stops at `±Δθ`.  Each cable passes an entry and an exit hole in every
+unit, and the holes scale with the unit.  At hinge `j` the gap segment
+runs from the exit hole `A` of unit `j` to the entry hole `B` of unit
+`j+1`, so its length `g_j(φ_j) = |R(φ_j)B − A|` depends on that hinge
+alone, and the cable's moment arm is `r_j(φ_j) = −dg_j/dφ_j`.  Without
+hole friction, gravity or contact, equilibrium splits into one equation
+per hinge:
+
+```
+k_j (φ_j − φ_rest) = Σ_c T_c r_cj(φ_j),   φ_j within its stops
+```
+
+Each is solved for its global energy minimum, so the bend distribution
+comes out of the stiffness and the hole geometry.  On the default arm the
+moment arm is 34.1 mm at the root and 4.5 mm at the tip when straight;
+a light pull bends each hinge in proportion to `1/s_j`, so the tip
+bends first without any rule saying so.  The moment arm falls to zero at
+the 30° stop, where the closed faces put both holes on a line through the
+hinge, so the cable alone never closes a joint fully (60 N still leaves
+the tip hinge at 29.5°).
+
+**IK.** For given cable lengths the arm takes the shape of least elastic
+energy with `l_c(φ) ≤ L_c` (a cable can go slack but not stretch).  The
+tensions are the Lagrange multipliers; `inverse_kinematics_elastic`
+solves the dual by projected Newton and returns the shape and both
+tensions, with a slack cable at 0 N.
+
+```python
+from spiral_robot import TendonArm, tendon_equilibrium, inverse_kinematics_elastic
+
+arm = TendonArm.from_mujoco("robot.xml")      # or TendonArm.self_similar(...)
+st = tendon_equilibrium(arm, [10.0, 0.0])     # N on cable 0 and cable 1
+# st.phi, st.points (base, hinges, tip), st.cable_lengths, st.moment_arms
+ik = inverse_kinematics_elastic(arm, st.cable_lengths)
+# ik.tensions -> [10, 0], ik.phi, ik.points, ik.taut, ik.reachable
+```
+
+Angles follow the paper's order (root first) and `φ > 0` closes the +y
+side.  The design tool's hinges turn about +x, so `φ = −qpos`;
+`arm.from_mujoco_qpos` and `arm.to_mujoco_qpos` convert.
+
+**Validation against MuJoCo** (`python check_tendon_statics_mujoco.py`,
+fixture `tests/fixtures/spirob_default_2cable.xml` = the design tool's
+default arm, 24 units, stiffness 5 N·m/rad, meshes replaced by their
+inertials, no contacts, frictionless tendons).  MuJoCo starts straight,
+the tendon motors pull, and the arm settles (max |qvel| < 1e-10 rad/s):
+
+| T1, T2 (N) | total bend | max hinge error | IK from MuJoCo lengths | tip-first rule, same total bend: tip miss | `d` that gives the bend |
+|---|---|---|---|---|---|
+| 1, 0 | 29.9° | 4e-10° | 1.000000, 0 N | 42 mm | 10.30 mm |
+| 3, 0 | 90.1° | 1e-9° | 3.000000, 0 N | 112 mm | 10.29 mm |
+| 10, 0 | 289.6° | 2e-10° | 10.000000, 0 N | 191 mm | 10.46 mm |
+| 20, 0 | 454.9° | 1e-11° | 20.000000, 0 N | 169 mm | 11.57 mm |
+| 30, 0 | 540.2° | 9e-11° | 30.000000, 0 N | 132 mm | 12.51 mm |
+| 60, 0 | 638.7° | 2e-13° | 60.000000, 0 N | 60 mm | 13.79 mm |
+| 20, 5 | 388.3° | 8e-11° | 20.000000, 5.000000 N | 185 mm | 11.06 mm |
+| 30, 15 | 390.7° | 1e-11° | 30.000000, 15.000000 N | 184 mm | 11.16 mm |
+| 5, 25 | −454.0° | 5e-12° | 5.000000, 25.000000 N | 170 mm | 11.64 mm |
+
+The cable lengths, their Jacobian and the hinge positions agree with
+MuJoCo to about 1e-15 m on 200 random poses.  Agreement to rounding is
+expected, because MuJoCo's model of the export makes the same
+assumptions (rigid units, hinge springs, straight cable segments between
+sites, no hole friction); the check confirms the geometry and the
+solver, not the physics of a printed arm.  The last two columns are the
+old geometric model on the same states: even when it is given the true
+total bend, the tip-first shape puts the tip 42–191 mm away, and the
+single offset `d` that would reproduce the bend drifts from 10.3 to
+13.8 mm with tension (the holes themselves run from 36.4 mm at the root
+to 4.4 mm at the tip).
+
+**Not covered.** Hole friction is not modelled inside the solver, but
+`tendon_equilibrium` accepts a tension per gap, so a capstan profile can
+be passed in; MuJoCo cannot check it, because its tendon `frictionloss`
+is a soft constraint and the arm still creeps to the frictionless
+equilibrium (1 N of frictionloss at 3 N of tension: same end state within
+2e-7° after 10 s).  Gravity, contact and the 3-cable (ball-joint) arm
+are not covered.
+
+### Geometric model (`kinematics.py`)
+
+Note on unit order: `ArmGeometry` puts index 0, the smallest unit, at the
+base and the largest at the free end, which is the reverse of the paper
+(the root is `q₀` in Eq. 5) and of the design tool's export.  The
+functions below keep that order.
+
 **Conceptual model.** The arm is a chain of `N` rigid units connected
 by virtual joints.  Each unit `i` has a bend angle `φᵢ` that can range
 from 0 (straight) to `Δθ` (the nominal per-unit bend of the log spiral).
@@ -234,9 +333,10 @@ perpendicular distance `d` from the neutral axis has length
 `l_top = L₀ + d·θ_c`, `l_bottom = L₀ − d·θ_c`.
 
 **Tip-first bending model.** During packing, the tip unit bends first,
-then the next, propagating toward the root.  This is the physically
-realistic mode and is the one implemented in
-`_tip_first_bend_distribution`.
+then the next, propagating toward the root; each unit is filled to its
+limit before the next one moves (`tip_first_bend_distribution`).  The
+statics above show that every hinge bends at once, so this is an
+approximation (see the table).
 
 **2-cable IK (planar):**
 

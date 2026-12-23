@@ -33,7 +33,13 @@ Note S4 明确把吸盘推迟为未来工作。下面 11 项 + 6 项额外实现
 
 ### #4 完整逆运动学（缆长→形状）— 已完成
 
-**是什么**：针对 N 单元离散臂建立 2 缆（平面）与 3 缆（3D）的正/逆运动学：`θ_c=(l_top−l_bottom)/(2d)`、尖端先弯曲分配律、关节角→末端位姿、速度级 Jacobian 与奇异位形，往返误差 `<1e-12`；`controller.py` 再把目标位姿规划成缆长命令。
+**是什么**：两套模型。
+
+① `tendon_statics.py`（2 缆平面臂用这个）：按设计工具导出到 MuJoCo 的结构建模——刚性单元、带弹簧和 `±Δθ` 限位的铰链，缆穿过每节按比例缩小的孔。每个铰链处缆段长度 `g_j(φ_j)=|R(φ_j)B−A|` 只取决于这一个铰链角，力臂 `r_j=−dg_j/dφ_j`，所以平衡式逐关节解耦：`k_j(φ_j−φ_rest)=Σ_c T_c r_cj(φ_j)`。弯曲怎么分配由刚度和孔位算出来，不再假设；小单元弯得多是结果，不是规则。逆解：给定缆长，求满足 `l_c(φ)≤L_c`（缆能松不能伸长）的最小弹性能形状，同时得到两根缆的张力，松弛的缆为 0。与 MuJoCo 导出模型对比：关节角误差 ≤1e-9°，用 MuJoCo 的缆长反解出的张力误差 <1e-6 N（`check_tendon_statics_mujoco.py`）。这一致性在意料之中，因为 MuJoCo 对导出臂的假设相同（刚性单元、铰链弹簧、孔间直线缆段、孔内无摩擦），所以它验证的是几何和求解，不是实物臂的物理。
+
+② `kinematics.py`（原几何模型，3 缆和 `controller.py`、`workspace.py` 仍用它）：单一缆偏距 `θ_c=(l_top−l_bottom)/(2d)` + 尖端先弯满的分配律、关节角→末端位姿、Jacobian 与奇异位形。在 MuJoCo 的同一状态上，即使给它正确的总弯角，末端也偏 42–191 mm（1–60 N）；能复现总弯角的 d 随张力从 10.3 mm 漂到 13.8 mm，而实际孔距从根部 36.4 mm 缩到尖端 4.4 mm。另外 `ArmGeometry` 把最小的单元放在基座、最大的放在自由端，与论文（Eq.5 中 q₀ 是根部）和设计工具的导出相反；`TendonArm` 用论文的顺序。
+
+`controller.py` 再把目标位姿规划成缆长命令。
 
 **为什么要改**：这是论文 Discussion 结尾亲口点名的头号缺口——「the absence of an inverse kinematic and dynamical model that would serve to infer the optimal cable actuation to reach a target configuration while also incorporating feedback ... developing such models and controllers constitutes the top priority of our future work」。论文只给了几何前向映射 `(a, b, q₀)→形状`，控制靠开环分段线性力序列 + 电机电流检测接触，无法由编码器缆长反推当前形状做闭环。
 
@@ -52,6 +58,8 @@ Note S4 明确把吸盘推迟为未来工作。下面 11 项 + 6 项额外实现
 ### #7 接触态曲率修正 — 已完成
 
 **是什么**：两层实现：① 给定物体轮廓，用 Procrustes 对齐 + L-BFGS-B 求修正曲率场 `Δκ(s)` 与接触压力 `p(s)`（圆拟合误差 28 mm → <1 mm）；② 把接触稳定性写成摩擦锥可行性 (SOCP)，导出 Capstan 法向力 `N_total = T_root(1−e^{−μα})/μ`（随包角增大，但上限是 `T_root/μ`，不是指数增长）与给定载荷所需包角 `α ≥ −ln(1−μF/T_root)/μ`。模块：`mechanics.py`、`contact_stability.py`。
+
+注意这两个公式里的量：它们是「缠在物体上、在物体上滑动的绳或带」的 capstan 关系，`T_root` 是这根绳在受载一侧进入包裹处的张力，`μ` 是绳与物体之间的摩擦系数。SpiRob 的缆在孔里，不碰物体；压在物体上的是单元，单元整体是被压紧而不是被拉伸。所以 `T_root` 不是电机/缆的张力，`μ` 也不是缆与孔的摩擦（`controller.py` 默认 0.1）。把它们代进去算的是一根绳的握力：20 N、μ=0.1 给出 200 N 的法向力上限，与臂实际能压多大力无关。SpiRob 的握力由每个铰链的力矩平衡决定——铰链 j 以外各单元的接触力要平衡净力矩 `T r_j(φ_j) − k_j(φ_j−φ_rest)`（`r_j` 来自 `tendon_statics.py`）——再加单元表面与物体之间的摩擦锥。摩擦锥检验已有，铰链力矩平衡还没实现，所以对 SpiRob 而言 `cable_tension_max` 的上限只是绳模型的替代。
 
 **为什么要改**：论文证明全卷曲态中心线是对数螺线，但 Note S2 Eq.12/13 把抓取简化为「损失一段有效长度」，没有求接触后臂的真实形状、接触压力分布，也没回答「它到底抓得住还是会滑脱」。现实中臂压在物体上必须改变曲率；摩擦锥判据把「存在一组可行接触力」作为稳定性条件，才能真正评估抓取裕度与载荷极限。
 

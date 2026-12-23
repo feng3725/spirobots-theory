@@ -63,6 +63,14 @@ from .kinematics import (
     jacobian_2cable,
     jacobian_3cable,
 )
+from .tendon_statics import (
+    ElasticIKResult,
+    TendonArm,
+    TendonStatics,
+    inverse_kinematics_elastic,
+    tendon_equilibrium,
+    tension_for_total_bend,
+)
 from .controller import (
     Controller2CStep,
     Controller3CStep,
@@ -226,6 +234,13 @@ __all__ = [
     "forward_cable_to_shape",
     "jacobian_2cable",
     "jacobian_3cable",
+    # tendon statics (elastic IK)
+    "TendonArm",
+    "TendonStatics",
+    "ElasticIKResult",
+    "tendon_equilibrium",
+    "inverse_kinematics_elastic",
+    "tension_for_total_bend",
     # controller
     "Controller2CStep",
     "Controller3CStep",
