@@ -611,6 +611,30 @@ class ModalResult:
     fundamental_hz: float         # lowest non-zero frequency
 
 
+def rigid_mode_tolerance(omega_sq: np.ndarray) -> float:
+    """Eigenvalue (omega^2) below which a mode counts as a rigid-body mode.
+
+    A pinned (or free) rod has zero-frequency rigid-body modes. Their
+    computed eigenvalues are rounding noise of order eps * max|omega^2|,
+    which can come out slightly positive (around 1e-6 Hz for the test
+    rods in tests/test_theory_v3.py) and must not be reported as the
+    fundamental. An absolute cutoff in Hz depends on the units and on
+    the BLAS; this tolerance is relative, like the default rank tolerance
+    of numpy.linalg.matrix_rank, with a safety factor of 100:
+
+        tol = 100 * n * eps * max(omega^2)
+
+    For the straight test rods (EI = 1e-4 to 1, EA = 2, 31 nodes) the
+    rigid modes come out below 1e-16 * max(omega^2) and the softest
+    elastic mode at 4e-7 to 2e-5 * max(omega^2); the tolerance is
+    2e-12 * max(omega^2).
+    """
+    w2 = np.asarray(omega_sq, dtype=float)
+    if w2.size == 0:
+        return 0.0
+    return 100.0 * w2.size * np.finfo(float).eps * max(float(np.max(w2)), 0.0)
+
+
 def modal_analysis(
     params: RodParams,
     r0: np.ndarray,
@@ -643,6 +667,7 @@ def modal_analysis(
     # Undamped: solve K phi = omega^2 M phi
     m_vals, phi = eigh(Kf, Mf)
     m_vals = np.maximum(m_vals, 0.0)
+    elastic = m_vals > rigid_mode_tolerance(m_vals)   # False for rigid-body modes
     omega = np.sqrt(m_vals)
     freqs = omega / (2.0 * math.pi)
 
@@ -674,13 +699,13 @@ def modal_analysis(
 
     # Match damping ratios to undamped modes by frequency proximity
     sel_zeta = np.zeros(k)
-    for j, f in enumerate(sel_freqs):
-        if f > 0:
+    for j, (f, el) in enumerate(zip(sel_freqs, elastic[idx])):
+        if el:
             near = np.argmin(np.abs(damp_freqs - f))
             sel_zeta[j] = zeta[near]
 
-    # Fundamental (lowest strictly positive)
-    pos = freqs[freqs > 1e-6]
+    # Fundamental: lowest elastic (non-rigid-body) mode
+    pos = np.sort(freqs[elastic])
     fundamental = float(pos[0]) if len(pos) else 0.0
 
     return ModalResult(
@@ -1607,6 +1632,7 @@ __all__ = [
     "simulate_rod",
     "build_linearized_matrices",
     "modal_analysis",
+    "rigid_mode_tolerance",
     "mode_planarity",
     "modal_spectrum_comparison",
     "format_spectrum_comparison",

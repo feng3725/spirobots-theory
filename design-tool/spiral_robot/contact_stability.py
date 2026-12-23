@@ -21,40 +21,66 @@ the criterion.
 We implement it as a second-order cone feasibility problem, solved with
 SLSQP, and derive two closed-form results that need no solver:
 
-  *  **Capstan grip lower bound.**  The capstan equation gives
-     T(tip)/T(root) = exp(-mu alpha) for total wrap angle alpha.  Force
-     balance on a differential element gives dT = mu N dtheta, so
+  *  **Capstan normal force.**  For a tensioned member wrapped on the
+     object by a total angle alpha, at the point of slip, the capstan
+     equation gives T(tip)/T(root) = exp(-mu alpha).  An element dtheta
+     presses on the object with dN = T dtheta, and friction changes the
+     tension by dT = -mu dN, so the total normal force is
 
-         N_total >= T_root * (exp(mu * alpha) - 1) / mu
+         N_total = (T_root - T_tip) / mu = T_root * (1 - exp(-mu * alpha)) / mu
 
-     This is a LOWER BOUND on the total normal force the object must
-     supply, and it grows **exponentially** in the wrap angle.  This is
-     the key design result: the spiral's self-wrapping geometry buys
-     grip exponentially, and the arm can wrap to alpha = 2*pi*n for free
-     simply by coiling more.
+     It grows with the wrap angle but saturates at T_root / mu: at
+     mu = 0.5 one full turn already gives 96 % of it, so coiling further
+     buys almost nothing.  (`required_normal_force`)
 
-  *  **Wrap-angle threshold for self-locking.**  Setting
-     N_total = 0 (a load-free object held only by friction) requires
-     T_root = 0, so a passive arm cannot self-lock a free object.  But
-     for a given load F applied at the wrap centre, gripping needs
+  *  **Wrap angle for a given load** (called the self-locking angle in
+     the docs).  Asking that N_total reach a load F gives
 
          alpha >= -ln(1 - mu F / T_root) / mu
 
-     So there is a critical wrap angle above which the grip is
-     load-capacity-limited rather than strength-limited.  This is
-     finite only while mu F < T_root.
+     which is finite only while mu F < T_root.  (`critical_wrap_angle`)
 
 The solver-based feasibility test then answers the practical question:
 for a *given* wrap geometry and cable tensions, is the margin positive,
 and how much does it degrade as the object gets heavier?
 
+What T_root and mu are
+----------------------
+Both closed forms are the capstan (belt) relations for a member that is
+itself wrapped on the object and slides on it, like a rope on a bollard
+or a belt on a pulley:
+
+  * T_root is the tension in that member where it enters the wrap on the
+    loaded side, and T_tip the tension where it leaves;
+  * mu is the friction coefficient between that member and the object.
+
+In a SpiRob neither is the cable.  The cable runs inside the holes and
+never touches the object; the units do, and the unit body is pressed
+together, not stretched.  So T_root is NOT the motor or cable tension,
+and mu is NOT the cable-hole friction of `mechanics.py` and
+`controller.py` (the controller's default is mu = 0.1).  Plugging those
+in describes a rope,
+not the arm: 20 N with mu = 0.1 gives a ceiling of 200 N of normal force,
+a number unrelated to what the arm can press.
+
+What sets the grip of a SpiRob is the moment balance at every hinge: the
+contact forces on the units beyond hinge j must balance the net hinge
+torque T r_j(phi_j) - k_j (phi_j - phi_rest_j), with r_j the cable's
+moment arm from `tendon_statics.py`, and each contact force must stay in
+the friction cone of the unit surface on the object (mu_contact, the
+unit material on the object, not the cable).  The friction-cone test
+below is that cone check; the hinge moment balance is not implemented
+yet, so for a SpiRob the `cable_tension_max` cap is a belt-model stand-in,
+not the arm's capacity.
+
 Note on scope: the bare friction-cone criterion asks only whether SOME
 admissible contact force set exists, and for that question more gripping
 force is always better, so it cannot by itself fail on a heavy load.  The
 grip capacity therefore has to come from the actuation, and we impose it
-explicitly through `max_grip_force`, which follows from the same capstan
-relation: a wrap carrying at most T_max of root tension cannot sustain
-more than T_max / mu of total normal force.
+explicitly through `cable_tension_max`, which follows from the same capstan
+relation: a wrapped member carrying at most T_max of root tension cannot
+sustain more than T_max / mu of total normal force (belt model; see
+"What T_root and mu are" above).
 
 References:
   * Wang, Freris, Wei, Device 2024, arXiv:2303.09861
@@ -88,13 +114,17 @@ def capstan_ratio(alpha: float, mu: float) -> float:
 
 
 def required_normal_force(T_root: float, alpha: float, mu: float) -> float:
-    """Minimum total normal force needed to hold a free object.
+    """Total normal force of a tensioned member wrapped by alpha, at slip.
 
-    Derived from dT = mu N dtheta integrated over the wrap, using the
-    capstan relation for T:
+    An element dtheta presses with dN = T dtheta and friction changes the
+    tension by dT = -mu dN; with the capstan relation for T:
 
         N_total = (T_root - T_tip) / mu
-                = T_root * (1 - exp(-mu alpha)) / mu
+                = T_root * (1 - exp(-mu alpha)) / mu   <=  T_root / mu
+
+    T_root is the tension of the wrapped member itself where it enters
+    the wrap and mu its friction on the object (see the module notes: for
+    a SpiRob these are not the cable tension and the cable-hole mu).
 
     Note this is the force the OBJECT exerts on the arm.  It is zero
     only if T_root = 0, i.e. a passive arm cannot hold a weightless
@@ -110,10 +140,12 @@ def critical_wrap_angle(load: float, T_root: float, mu: float) -> float:
 
     Solving required_normal_force(T_root, alpha, mu) = load for alpha:
 
-        alpha* = ln(1 + mu * load / T_root) / mu
+        alpha* = -ln(1 - mu * load / T_root) / mu
 
-    This is the practical design number: coil the arm until the wrap
-    reaches alpha* and the grip becomes load-capacity-limited.
+    This is the practical design number for a rope or belt: coil it until
+    the wrap reaches alpha* and the grip becomes load-capacity-limited.
+    T_root and mu are those of the wrapped member, as in
+    `required_normal_force`.
 
     Valid for mu * load < T_root, i.e. while the required normal force
     stays below the T_root / mu ceiling imposed by the capstan relation.
@@ -172,7 +204,8 @@ def required_cable_tension(
     """Root tension needed for a wrap of angle alpha to carry a load.
 
     Inverting the capstan relation N_total = T_root (1 - e^{-mu alpha})/mu
-    and setting N_total = load:
+    and setting N_total = load.  The result is the tension of the wrapped
+    member (rope/belt), not a SpiRob cable tension; see the module notes.
 
         T_root = load * mu / (1 - exp(-mu alpha))
 
@@ -321,6 +354,8 @@ class GraspFeasibilityResult:
 def _grip_cap(mu: float, cable_tension_max: Optional[float]) -> Optional[float]:
     """Cap on total normal force implied by the available root tension.
 
+    Belt model: the wrapped member carries the tension and touches the
+    object.  For a SpiRob it is not the arm's capacity (module notes).
     The capstan relation bounds the normal force a wrap can produce by
     the tension driving it:
 
@@ -369,9 +404,11 @@ def _friction_cone_feasibility(
         applied_wrench: (3,) = (Fx, Fy, Mz) wrench the contacts must
                        resist, expressed about the origin.
         mu: friction coefficient.
-        cable_tension_max: total root tension the arm can apply (N).
-            None means unlimited, which certifies existence of a force
-            set but says nothing about load capacity.
+        cable_tension_max: root tension T_max of the wrapped member (N),
+            which caps sum N_i at T_max / mu (belt model, see the module
+            notes; not a SpiRob cable tension).  None means unlimited,
+            which certifies existence of a force set but says nothing
+            about load capacity.
 
     Returns:
         (N, T, residual, min_margin, n_slipping).  N and T are None
@@ -445,11 +482,13 @@ def is_grasp_stable(
         contacts: contact geometry (see contacts_on_circle,
                   contacts_from_backbone).
         applied_wrench: (3,) = (Fx, Fy, Mz) the contacts must resist.
-        mu: available friction coefficient.
-        cable_tension_max: total root tension the arm can apply (N).
-            Default None = unlimited, which certifies only existence of a
-            force set, not load capacity.  Set it to make the test
-            load-sensitive.
+        mu: friction coefficient between the contacting surface and the
+            object (for a SpiRob, the unit material on the object).
+        cable_tension_max: root tension T_max of the wrapped member (N),
+            capping sum N_i at T_max / mu (belt model, see the module
+            notes).  Default None = unlimited, which certifies only
+            existence of a force set, not load capacity.  Set it to make
+            the test load-sensitive.
 
     Returns:
         GraspFeasibilityResult.  feasible=True means a contact force set
@@ -511,7 +550,8 @@ def load_capacity(
     number.  Asking for a required mu is degenerate here: the normal force
     is a free variable, so for any mu > 0 the arm can always trade friction
     for gripping force (N ~ 1/mu) and the answer collapses to zero.  The
-    binding constraint is the tension the arm can apply.
+    binding constraint is the actuation limit, here the belt-model cap
+    `cable_tension_max`.
 
     which is again a linear program, so the answer is exact.
     `cable_tension_max = None` means an ideal actuator and returns +inf.
@@ -521,16 +561,19 @@ def load_capacity(
     angular coverage of the contact set and saturates once the contacts
     cover the full circle: extra wrap past full circumferential contact
     buys nothing.  That is a different statement from the capstan/rope
-    model in `required_normal_force`, where the whole wrap shares one
-    tension and capacity grows exponentially in alpha.  Use the capstan
-    form to size the cables, this one to judge a given contact set.
+    model in `required_normal_force`, where the whole wrap is one member
+    whose tension decays along it, so its normal force saturates at
+    T_root / mu.  Use the capstan form for a rope or belt, this one to
+    judge a given contact set.
 
     Args:
         contacts: contact geometry.
         direction: (3,) unit wrench direction to load along; fixed, so
             only the direction matters and it need not be normalised.
-        mu: available friction coefficient.
-        cable_tension_max: total root tension the arm can apply (N).
+        mu: friction coefficient between the contacting surface and the
+            object.
+        cable_tension_max: root tension T_max of the wrapped member (N);
+            belt-model cap sum N_i <= T_max / mu (module notes).
 
     Returns:
         Maximum load along `direction` (N, or N*m if the direction has a
@@ -626,8 +669,10 @@ def normal_force_indeterminacy(
       *  N_min is the least gripping force that can balance the wrench.
          It is the value of the minimum-grip linear program, so it is
          an attained optimum, not a bound.
-      *  N_max is the largest force the arm is able to produce, which is
-         the capstan ceiling T_max / mu.  Without an actuation limit
+      *  N_max is the largest total normal force the wrapped member can
+         produce in the belt model, the capstan ceiling T_max / mu (for a
+         SpiRob this is not the arm's limit, see the module notes).
+         Without an actuation limit
          N_max is unbounded: an infinitely strong arm can always press
          harder, which is why a bare friction-cone test cannot fail on a
          heavy load.

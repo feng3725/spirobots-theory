@@ -28,6 +28,24 @@ phi_nominal = b * dtheta when the arm is in its fully packed state.
 During Packing, the tip unit bends first, then propagation toward the
 root.  This module implements that "tip-first" bending model.
 
+Limits of this geometric model, and where the physical one lives
+-----------------------------------------------------------------
+This module uses one cable offset d for every unit and fills units to
+their limit one at a time.  A SpiRob has neither property: its holes
+shrink with the units, and every joint bends at once, by k_j phi_j =
+T r_j(phi_j).  On the design tool's default arm, at the same total bend
+as the MuJoCo export, the tip-first shape puts the tip 42-191 mm away
+from MuJoCo's (1-60 N), and the offset d that reproduces the bend drifts
+from 10.3 to 13.8 mm with tension.  `tendon_statics.py` solves the
+statics with per-unit holes and matches MuJoCo to 1e-9 deg; use
+`inverse_kinematics_elastic` there for cable lengths -> shape.
+
+Unit order: ArmGeometry puts index 0 (theta_start, the SMALLEST unit) at
+the base and index N-1 (the largest) at the free end.  In the paper the
+large end is the root (q0 in Eq. 5) and the small end the tip, which is
+also how the design tool exports the arm.  `tendon_statics.TendonArm`
+uses the paper's order.
+
 Conventions
 -----------
 * The arm is rooted at the origin and grows in the +x direction.
@@ -42,8 +60,9 @@ Conventions
   planar, in the plane spanned by the base tangent and the bend
   direction.
 * For the 2-cable arm the bend plane is fixed by the base and the arm
-  curls toward -y as theta_c grows: pulling the +y ("top") cable
-  lengthens it, which is what happens when the arm curls downwards.
+  curls toward -y as theta_c grows: the -y ("bottom") cable is the one
+  pulled, it sits on the concave side and shortens, while the +y ("top")
+  cable on the convex side lengthens.
   Hence l_top = L0 + d * theta_c and l_bottom = L0 - d * theta_c.
 * For the 3-cable arm the cables sit at 0, 120 and 240 degrees around
   the backbone in the cross-section, and the bend direction has azimuth
@@ -398,10 +417,12 @@ def inverse_kinematics_2cable(
     l_top: float,
     l_bottom: float,
 ) -> IKResult:
-    """Solve IK for a 2-cable planar arm.
+    """Solve IK for a 2-cable planar arm (geometric tip-first model).
 
     Given the two cable lengths, find the per-unit bend angles and the
-    resulting shape.
+    resulting shape.  The bend distribution is assumed, not computed;
+    for the statics-based answer use
+    `tendon_statics.inverse_kinematics_elastic`.
 
     Args:
         arm: ArmGeometry.

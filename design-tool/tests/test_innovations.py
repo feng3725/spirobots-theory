@@ -314,6 +314,53 @@ def test_cable_path_length_curved():
     assert res.cable_length > res.neutral_length
 
 
+def test_capstan_wrap_independent_of_offset():
+    """The cable is an offset curve of the backbone, so it turns by the same
+    angle: on a 90-degree arc the wrap is 90 degrees for any offset, and
+    T_tip / T_root = exp(-mu * pi/2), as in the discrete form."""
+    R, turn, mu = 0.05, math.pi / 2.0, 0.18
+    s = np.linspace(0.0, R * turn, 2001)
+    kappa = np.full_like(s, 1.0 / R)
+    expected = math.exp(-mu * turn)
+    disc = capstan_discrete(root_tension=1.0, bend_angles_rad=np.array([turn]), mu=mu)[-1]
+    for d in (0.0, 0.01, 0.03):           # d * kappa up to 0.6
+        for solve in (solve_capstan_tension, solve_capstan_tension_exact):
+            res = solve(root_tension=1.0, s_grid=s, kappa_b=kappa, mu_const=mu, cable_offset=d)
+            assert abs(res.cumulative_wrap[-1] - turn) < 1e-9, (solve.__name__, d)
+            assert abs(res.efficiency - expected) < 1e-9, (solve.__name__, d)
+            assert abs(res.friction_loss - (1.0 - expected)) < 1e-9
+    assert abs(disc - expected) < 1e-12
+    mu_back = required_mu_for_tension_ratio(s, kappa, expected, cable_offset=0.03, use_exact=True)
+    assert abs(mu_back - mu) < 1e-9
+    print(f"[#6] wrap independent of offset: T ratio {expected:.4f} for d = 0..30 mm")
+
+
+def test_capstan_exact_reports_offset_curvature():
+    """solve_capstan_tension_exact runs and reports the offset curve's own
+    curvature kappa / (1 - d kappa), while its tension equals the linear one."""
+    s = np.linspace(0.0, 0.1, 501)
+    kappa = np.linspace(0.0, 20.0, 501)
+    d = 0.01
+    lin = solve_capstan_tension(root_tension=5.0, s_grid=s, kappa_b=kappa, mu_const=0.2, cable_offset=d)
+    ex = solve_capstan_tension_exact(root_tension=5.0, s_grid=s, kappa_b=kappa, mu_const=0.2, cable_offset=d)
+    assert np.allclose(ex.kappa_c, kappa / (1.0 - d * kappa))
+    assert np.allclose(ex.tension, lin.tension, rtol=1e-12, atol=0.0)
+    assert 0.0 < ex.efficiency < 1.0 and abs(ex.efficiency + ex.friction_loss - 1.0) < 1e-12
+
+
+def test_cable_path_length_is_offset_curve_length():
+    """On an arc of radius R the cable at offset d has length (R + d) * angle
+    on the convex side and (R - d) * angle on the concave side, exactly."""
+    R, turn = 0.05, math.pi / 2.0
+    s = np.linspace(0.0, R * turn, 1001)
+    kappa = np.full_like(s, 1.0 / R)
+    for d in (0.01, -0.01, -0.03):
+        for exact in (False, True):
+            res = compute_cable_path_length(s, kappa, cable_offset=d, use_exact=exact)
+            assert abs(res.cable_length - (R + d) * turn) < 1e-12
+            assert abs(res.total_wrap_angle - turn) < 1e-12
+
+
 def test_capstan_from_spiral():
     """capstan_from_spiral should produce a sensible result for a real log spiral."""
     a, b = 0.005, 0.22
@@ -426,6 +473,9 @@ def main() -> int:
         test_cable_path_length_straight,
         test_cable_path_length_curved,
         test_capstan_from_spiral,
+        test_capstan_wrap_independent_of_offset,
+        test_capstan_exact_reports_offset_curvature,
+        test_cable_path_length_is_offset_curve_length,
         # #7
         test_contact_correction_circle,
         test_contact_correction_line,
