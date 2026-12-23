@@ -6,8 +6,12 @@ Innovation #7: Contact-state curvature correction
 
 These close two of the theoretical gaps in Wang/Freris/Wei 2024:
   * #6: The paper analyzes segmented friction but lacks a closed-form
-        distributed model.  We provide T(s) = T(0) * exp(-integral mu*kappa_c)
+        distributed model.  We provide T(s) = T(0) * exp(-integral mu*kappa ds)
         and a discretized version that matches the unit-by-unit form.
+        The cable runs parallel to the backbone, so its tangent turns by
+        the same angle as the backbone's: the wrap angle is integral
+        kappa ds (the sum of the joint angles on a discrete arm) for any
+        cable offset d.
   * #7: The paper proves the fully packed state is a log-spiral but does not
         model the contact state.  We provide an optimization-based corrector
         that finds the modified curvature field and contact pressure
@@ -46,12 +50,28 @@ class CapstanFrictionResult:
     tension: np.ndarray      # T(s) at each grid point
     mu: np.ndarray           # mu(s) at each grid point
     kappa_b: np.ndarray      # backbone curvature kappa(s)
-    kappa_c: np.ndarray      # cable curvature kappa_c(s) = kappa_b * (1 + d*kappa_b)
-    cumulative_wrap: np.ndarray  # theta_c(s) = integral_0^s kappa_c dsigma
+    kappa_c: np.ndarray      # curvature of the cable's own path (informational, see solve_capstan_tension)
+    cumulative_wrap: np.ndarray  # wrap angle theta_c(s) = integral_0^s kappa_b dsigma (independent of d)
     tip_tension: float       # T(L)
     root_tension: float      # T(0) = given
     efficiency: float        # tip_tension / root_tension in [0, 1]
     friction_loss: float     # 1 - efficiency
+
+
+def _cumulative_wrap(s_grid: np.ndarray, kappa_b: np.ndarray) -> np.ndarray:
+    """Wrap angle integral_0^s kappa ds on the grid (trapezoid rule)."""
+    out = np.zeros_like(s_grid)
+    out[1:] = np.cumsum(0.5 * (kappa_b[1:] + kappa_b[:-1]) * np.diff(s_grid))
+    return out
+
+
+def _capstan_tension(root_tension: float, s_grid: np.ndarray, kappa_b: np.ndarray,
+                     mu_vals: np.ndarray) -> np.ndarray:
+    """T(s) = T(0) exp(-integral_0^s mu kappa ds) (trapezoid rule)."""
+    mk = mu_vals * kappa_b
+    log_t = np.zeros_like(s_grid)
+    log_t[1:] = -np.cumsum(0.5 * (mk[1:] + mk[:-1]) * np.diff(s_grid))
+    return root_tension * np.exp(log_t)
 
 
 def solve_capstan_tension(
@@ -72,11 +92,20 @@ def solve_capstan_tension(
                     a constant mu_const is used.
         mu_const: constant friction coefficient (used if mu_profile is None).
         cable_offset: perpendicular distance d from the backbone to the
-                      cable (m).  d=0 means the cable follows the backbone;
-                      d>0 models the offset on a real arm.
+                      cable (m), on the concave side (the pulled cable).
+                      It only enters the reported cable curvature kappa_c;
+                      the friction does not depend on it (see below).
 
     Returns:
         CapstanFrictionResult with the full distribution and summary metrics.
+
+    The cable is an offset curve of the backbone: its curvature is
+    kappa_c = kappa / (1 - d kappa) and its length element is
+    ds_c = (1 - d kappa) ds, so kappa_c ds_c = kappa ds. The capstan law
+    dT = -mu T kappa_c ds_c therefore gives T(s) = T(0) exp(-integral mu
+    kappa ds): the wrap angle is the backbone's turning angle, whatever d
+    is. (Earlier versions integrated kappa_c over the backbone length ds,
+    which overstated the wrap by the factor 1 + d kappa.)
     """
     s_grid = np.asarray(s_grid, dtype=float)
     kappa_b = np.asarray(kappa_b, dtype=float)
@@ -97,28 +126,14 @@ def solve_capstan_tension(
     else:
         mu_vals = np.array([float(mu_profile(s)) for s in s_grid], dtype=float)
 
-    # Cable curvature:  kappa_c = kappa_b * (1 + d * kappa_b)
-    # This comes from the geometry: a cable at perpendicular distance d
-    # from a curve of curvature kappa has curvature
-    #     kappa_cable = kappa / (1 - d * kappa)  (signed; on the convex side)
-    # For a thin arm (d*kappa << 1) we use the linear expansion:
-    #     kappa_cable ~ kappa * (1 + d * kappa)
-    # which is accurate to O((d*kappa)^2).  For more accuracy, swap in
-    # the exact formula (see solve_capstan_tension_exact).
+    # Curvature of the cable's own path, for information only. A cable at
+    # distance d on the concave side has curvature kappa / (1 - d kappa);
+    # this is its first-order form (solve_capstan_tension_exact gives the
+    # exact one). It does not enter the friction: see the docstring.
     kappa_c = kappa_b * (1.0 + cable_offset * kappa_b)
 
-    # Cumulative wrap angle.
-    cumulative_wrap = np.zeros_like(s_grid)
-    cumulative_wrap[1:] = np.cumsum(0.5 * (kappa_c[1:] + kappa_c[:-1]) * np.diff(s_grid))
-
-    # Tension:  log T(s) = log T(0) - integral_0^s mu * kappa_c dsigma
-    log_t = np.log(root_tension) - np.zeros_like(s_grid)
-    for i in range(1, len(s_grid)):
-        ds = s_grid[i] - s_grid[i - 1]
-        avg_mu_kappa = 0.5 * (mu_vals[i] * kappa_c[i] + mu_vals[i - 1] * kappa_c[i - 1])
-        log_t[i] = log_t[i - 1] - avg_mu_kappa * ds
-
-    tension = np.exp(log_t)
+    cumulative_wrap = _cumulative_wrap(s_grid, kappa_b)
+    tension = _capstan_tension(root_tension, s_grid, kappa_b, mu_vals)
     tip_tension = float(tension[-1])
     efficiency = tip_tension / root_tension
 
@@ -143,12 +158,15 @@ def solve_capstan_tension_exact(
     mu_const: float = 0.1,
     cable_offset: float = 0.0,
 ) -> CapstanFrictionResult:
-    """Capstan friction with the exact (nonlinear) cable curvature formula.
+    """Capstan friction, reporting the exact curvature of the cable's path.
 
-    The cable at perpendicular distance d on the convex side of a curve of
-    curvature kappa has its own curvature
+    The cable at perpendicular distance d on the concave side of a curve
+    of curvature kappa has its own curvature
         kappa_cable = kappa / (1 - d * kappa)
     valid when d * kappa < 1.  For d=0 this reduces to kappa_cable = kappa.
+    Because the cable's length element is (1 - d kappa) ds, the wrap angle
+    and the tension are the same as in solve_capstan_tension; only the
+    reported kappa_c differs.
     """
     s_grid = np.asarray(s_grid, dtype=float)
     kappa_b = np.asarray(kappa_b, dtype=float)
@@ -159,15 +177,10 @@ def solve_capstan_tension_exact(
 
     kappa_c = kappa_b / np.where(1.0 - cable_offset * kappa_b != 0, 1.0 - cable_offset * kappa_b, 1e-12)
     mu_vals = np.full_like(s_grid, float(mu_const))
-    cumulative_wrap = np.zeros_like(s_grid)
-    cumulative_wrap[1:] = np.cumsum(0.5 * (kappa_c[1:] + kappa_c[:-1]) * np.diff(s_grid))
-    log_t = np.log(root_tension) - np.zeros_like(s_grid)
-    for i in range(1, len(s_grid)):
-        ds = s_grid[i] - s_grid[i - 1]
-        avg_mu_kappa = 0.5 * (mu_vals[i] * kappa_c[i] + mu_vals[i - 1] * kappa_c[i - 1])
-        log_t[i] = log_t[i - 1] - avg_mu_kappa * ds
-    tension = np.exp(log_t)
+    cumulative_wrap = _cumulative_wrap(s_grid, kappa_b)
+    tension = _capstan_tension(root_tension, s_grid, kappa_b, mu_vals)
     tip_tension = float(tension[-1])
+    efficiency = tip_tension / root_tension
     return CapstanFrictionResult(
         s=s_grid,
         tension=tension,
@@ -177,7 +190,7 @@ def solve_capstan_tension_exact(
         cumulative_wrap=cumulative_wrap,
         tip_tension=tip_tension,
         root_tension=root_tension,
-        efficiency=tip_tension / root_tension,
+        efficiency=efficiency,
         friction_loss=1.0 - efficiency,
     )
 
@@ -196,15 +209,15 @@ def required_mu_for_tension_ratio(
 ) -> float:
     """Find the constant mu such that T(L)/T(0) = tension_ratio.
 
-    T(L)/T(0) = exp(-mu * integral kappa_c ds), so
-        mu = -log(tension_ratio) / integral kappa_c ds.
+    T(L)/T(0) = exp(-mu * integral kappa ds), so
+        mu = -log(tension_ratio) / integral kappa ds.
 
     Args:
         s_grid: arc-length grid.
         kappa_b: backbone curvature.
         tension_ratio: desired T(L)/T(0) in (0, 1].
-        cable_offset: see solve_capstan_tension.
-        use_exact: if True use the exact nonlinear cable curvature.
+        cable_offset: see solve_capstan_tension; does not change the result.
+        use_exact: kept for compatibility; with it, d * kappa < 1 is checked.
 
     Returns:
         mu such that solve_capstan_tension would give the requested ratio.
@@ -213,13 +226,9 @@ def required_mu_for_tension_ratio(
     kappa_b = np.asarray(kappa_b, dtype=float)
     if not (0.0 < tension_ratio <= 1.0):
         raise ValueError("tension_ratio must be in (0, 1].")
-    if use_exact:
-        if np.any(cable_offset * kappa_b >= 1.0):
-            raise ValueError("cable_offset * kappa_b must be < 1 everywhere.")
-        kappa_c = kappa_b / np.where(1.0 - cable_offset * kappa_b != 0, 1.0 - cable_offset * kappa_b, 1e-12)
-    else:
-        kappa_c = kappa_b * (1.0 + cable_offset * kappa_b)
-    total_wrap = float(np.trapezoid(kappa_c, s_grid))
+    if use_exact and np.any(cable_offset * kappa_b >= 1.0):
+        raise ValueError("cable_offset * kappa_b must be < 1 everywhere.")
+    total_wrap = float(np.trapezoid(kappa_b, s_grid))
     if total_wrap <= 0:
         return 0.0
     return -math.log(tension_ratio) / total_wrap
@@ -257,8 +266,9 @@ def capstan_discrete(
 ) -> np.ndarray:
     """Discrete capstan for a discretized arm with N units.
 
-    Each unit i has bend angle phi_i.  The cable wraps by phi_i on each unit
-    (assuming cable offset d ~ 0; for nonzero d, scale by 1/(1-d*kappa_i)).
+    Each unit i has bend angle phi_i.  The cable wraps by phi_i on each unit,
+    for any cable offset d: the hole axes of two neighbouring units differ
+    by the joint angle.
     For n_cables, the wrap on each cable is the same (they run on the same
     physical path on the same unit), so the discrete capstan gives:
         T_{i+1} = T_i * exp(-mu * phi_i)
@@ -302,8 +312,8 @@ class CablePathResult:
     neutral_length: float         # length of the backbone
     cable_length: float           # length of the cable itself
     elongation: float             # cable_length - neutral_length
-    average_curvature: float      # mean kappa_c over the path
-    total_wrap_angle: float       # integral kappa_c ds
+    average_curvature: float      # mean backbone curvature, total_wrap_angle / neutral_length
+    total_wrap_angle: float       # integral kappa ds (independent of the offset)
 
 
 def compute_cable_path_length(
@@ -314,25 +324,25 @@ def compute_cable_path_length(
 ) -> CablePathResult:
     """Compute the cable's path length and elongation under a given curvature.
 
-    The cable is offset by `cable_offset` from the neutral axis.  Its
-    arc-length is integral of (1 + d*kappa) ds (small-deflection approx)
-    or integral of (1 - d*kappa)^(-1) ds (exact).
+    The cable is offset by `cable_offset` from the neutral axis, on the
+    convex side for d > 0 (it gets longer) and on the concave side for
+    d < 0 (the pulled cable, it gets shorter). It is an offset curve of the
+    backbone, so its length element is exactly (1 + d kappa) ds, with no
+    small-deflection approximation. `use_exact` is kept for compatibility
+    and gives the same length. (Earlier versions used 1 / (1 - d kappa)
+    there, which is not the length of an offset curve.)
     """
     s_grid = np.asarray(s_grid, dtype=float)
     kappa_b = np.asarray(kappa_b, dtype=float)
-    if use_exact:
-        if np.any(cable_offset * kappa_b >= 1.0):
-            raise ValueError("cable_offset * kappa_b must be < 1 everywhere.")
-        stretch = 1.0 / np.where(1.0 - cable_offset * kappa_b != 0, 1.0 - cable_offset * kappa_b, 1e-12)
-    else:
-        stretch = 1.0 + cable_offset * kappa_b
+    stretch = 1.0 + cable_offset * kappa_b
+    if np.any(stretch <= 0.0):
+        raise ValueError("a concave-side offset must be smaller than the radius of curvature (1 + d*kappa > 0).")
     ds = np.diff(s_grid)
     seg_cable = 0.5 * (stretch[1:] + stretch[:-1]) * ds
     cable_length = float(np.sum(seg_cable))
     neutral_length = float(s_grid[-1] - s_grid[0])
 
-    kappa_c = kappa_b * (1.0 + cable_offset * kappa_b)  # for the wrap angle
-    total_wrap = float(np.trapezoid(kappa_c, s_grid))
+    total_wrap = float(np.trapezoid(kappa_b, s_grid))  # the cable turns with the backbone
     avg_curv = total_wrap / neutral_length if neutral_length > 0 else 0.0
     return CablePathResult(
         neutral_length=neutral_length,

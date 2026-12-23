@@ -19,8 +19,8 @@
 | 3 | 双螺线 / 分段螺线 | — | 未做 | `variable_spiral` 的 `b(s)` 可传入任意可调用对象，理论上可表达分段；但无独立模块、无 C¹ 拼接约束、无分段制造验证 |
 | 4 | 完整逆运动学（缆长→形状） | `kinematics.py` · `controller.py` | 已完成 | 2 缆/3 缆闭式 IK、尖端先弯曲分配律、Jacobian、奇异位形；往返误差 `<1e-12` |
 | 5 | 工作空间解析刻画 | `workspace.py` | 已完成 | 旋转对称降维、Green 定理精确区域积分（含自交区域去重）/面积/体积/形心/内切圆；最小 `b` 反解（抓取直径、可达距离）；奇异位形与缆长映射行列式 |
-| 6 | Capstan 摩擦分布参数模型 | `mechanics.py` | 已完成 | 沿全长积分 `dT/ds=−μT·κ_c(s)`；线性+精确曲率两版、反求所需 `μ`、离散单元形式、缆长计算 |
-| 7 | 接触态曲率修正 | `mechanics.py` · `contact_stability.py` | 已完成 | Procrustes 对齐 + L-BFGS-B 求修正曲率场与接触压力；摩擦锥可行性 (SOCP)、Capstan 抓力下界、法向力不定性 |
+| 6 | Capstan 摩擦分布参数模型 | `mechanics.py` | 已完成 | 沿全长积分 `dT/ds=−μT·κ(s)`（包角与缆偏距无关）；线性+精确缆曲率两版、反求所需 `μ`、离散单元形式、缆长计算 |
+| 7 | 接触态曲率修正 | `mechanics.py` · `contact_stability.py` | 已完成 | Procrustes 对齐 + L-BFGS-B 求修正曲率场与接触压力；摩擦锥可行性 (SOCP)、Capstan 法向力（上限 `T_root/μ`）、法向力不定性 |
 | 8 | 260× 自重承重真实边界 | `jamming.py` · `contact_stability.py` | 部分 | 已覆盖：自持能力、临界摩擦、包裹角阈值、抓取承载力。缺失：弹性梁应变能 + 分布摩擦 + 接触反力的耦合 BVP（真实工作域） |
 | 9 | 螺旋弹性臂波动方程 | `whipping.py` | 已完成 | 罚函数式 Cosserat 杆（绕开 DAE）、能量/耗散/内力、线性化矩阵、模态与平面性、弦波色散、屈曲临界张力、螺旋 vs 直杆对比 |
 | 10 | 任务驱动形状-控制协同设计 | `optimal_design.py` · `variable_mujoco.py` · `controller.py` | 部分 | 已覆盖：几何侧优化、RL 环境、摩擦补偿控制器。缺失：`max P_success(task)` s.t. 制造/驱动/稳定性约束的联合优化闭环与任务空间→设计空间映射 |
