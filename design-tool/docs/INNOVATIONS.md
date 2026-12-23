@@ -319,10 +319,15 @@ are not covered.
 
 ### Geometric model (`kinematics.py`)
 
-Note on unit order: `ArmGeometry` puts index 0, the smallest unit, at the
-base and the largest at the free end, which is the reverse of the paper
-(the root is `q₀` in Eq. 5) and of the design tool's export.  The
-functions below keep that order.
+Unit order: index 0 is the root (the largest unit) and index N−1 the
+tip, as in the paper (Eq. 5: the root at `q₀`, the tip at the small end)
+and in the design tool's export.  Until this was fixed, index 0 was the
+smallest unit, so the arm grew toward its free end; tip positions and
+the workspace (#5) were computed for that reversed arm.  On the design
+tool's default design (24 units, 464 mm) the corrected workspace has an
+area of 473 cm² instead of 1179 cm², an inscribed diameter of 146 mm
+instead of 269 mm, and its tip locus no longer crosses itself (it had 5
+crossings).
 
 **Conceptual model.** The arm is a chain of `N` rigid units connected
 by virtual joints.  Each unit `i` has a bend angle `φᵢ` that can range

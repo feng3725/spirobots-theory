@@ -282,16 +282,19 @@ def test_capstan_discrete_matches_continuous():
     # All units at maximum bend
     phi = np.full(arm.n_units, arm.nominal_bend_per_unit)
     T_disc = capstan_discrete(root_tension=10.0, bend_angles_rad=phi, mu=0.1)
-    # Continuous: integrate over the unit sequence
-    s = np.zeros(arm.n_units + 1)
-    s[1:] = np.cumsum(arm.unit_arc_lengths)
-    kappa = np.zeros(arm.n_units + 1)
-    kappa[1:] = phi / arm.unit_arc_lengths
+    # Continuous: each unit is a constant-curvature arc, so sample both of
+    # its ends with its own curvature (s repeats at every joint).  The
+    # trapezoid rule is then exact and the two forms must agree to rounding.
+    # (Sampling each joint with one neighbour's curvature only is a crude
+    # quadrature whose error depends on the unit size ratio.)
+    s_nodes = np.concatenate([[0.0], np.cumsum(arm.unit_arc_lengths)])
+    s = np.repeat(s_nodes, 2)[1:-1]
+    kappa = np.repeat(phi / arm.unit_arc_lengths, 2)
     res = solve_capstan_tension(root_tension=10.0, s_grid=s, kappa_b=kappa, mu_const=0.1)
     err = abs(T_disc[-1] - res.tension[-1]) / res.tension[-1]
     print(f"[#6] discrete vs continuous: T_disc={T_disc[-1]:.4f}, T_cont={res.tension[-1]:.4f}, "
           f"rel err = {err:.2e}")
-    assert err < 1e-2, f"discrete/continuous mismatch: {err}"
+    assert err < 1e-12, f"discrete/continuous mismatch: {err}"
 
 
 def test_cable_path_length_straight():

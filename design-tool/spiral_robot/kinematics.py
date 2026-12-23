@@ -40,11 +40,13 @@ from 10.3 to 13.8 mm with tension.  `tendon_statics.py` solves the
 statics with per-unit holes and matches MuJoCo to 1e-9 deg; use
 `inverse_kinematics_elastic` there for cable lengths -> shape.
 
-Unit order: ArmGeometry puts index 0 (theta_start, the SMALLEST unit) at
-the base and index N-1 (the largest) at the free end.  In the paper the
-large end is the root (q0 in Eq. 5) and the small end the tip, which is
-also how the design tool exports the arm.  `tendon_statics.TendonArm`
-uses the paper's order.
+Unit order: index 0 is the root (the largest unit, fixed to the base) and
+index N-1 the tip (the smallest), as in the paper (Eq. 5: the tip at the
+small end of the spiral, the root at q0) and in the design tool's MuJoCo
+export.  Unit i is cut from the spiral between the polar angles
+theta_start + (N-1-i) dtheta and theta_start + (N-i) dtheta, so
+theta_start is the tip end.  (Before this was fixed, index 0 was the
+smallest unit, so the arm grew toward its free end.)
 
 Conventions
 -----------
@@ -88,7 +90,11 @@ from .spiral import sample_spiral, log_spiral_r
 
 @dataclass
 class ArmGeometry:
-    """Geometric parameters of a discretized log-spiral arm."""
+    """Geometric parameters of a discretized log-spiral arm.
+
+    Unit 0 is the root and unit N-1 the tip; theta_start is the polar angle
+    of the tip end of the spiral (see the module notes on unit order).
+    """
     n_units: int                # number of units N
     a: float                    # log-spiral parameter
     b: float                    # log-spiral pitch (constant for SpiRobs)
@@ -171,9 +177,13 @@ class ArmGeometry:
 
     @property
     def unit_angles_rad(self) -> np.ndarray:
-        """Polar angle of each unit's center (length N)."""
-        centers = self.theta_start + (np.arange(self.n_units) + 0.5) * self.dtheta
-        return centers
+        """Polar angle of each unit's center (length N), root first.
+
+        The root unit sits at the large end of the spiral and the tip unit
+        at theta_start, so the angles decrease along the arm.
+        """
+        k = np.arange(self.n_units)[::-1]
+        return self.theta_start + (k + 0.5) * self.dtheta
 
     @property
     def unit_radii(self) -> np.ndarray:
