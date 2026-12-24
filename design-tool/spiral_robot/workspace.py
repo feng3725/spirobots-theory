@@ -445,9 +445,9 @@ def planar_tip_locus(
         arm: ArmGeometry.
         n_samples: number of samples along the locus.
         bend_sign: +1 curls the tip toward +y, -1 toward -y.  The 2-cable
-            convention in `kinematics.forward_kinematics_2cable` is -1,
-            because pulling the +y cable lengthens it, which curls the arm
-            downwards.  The sign only mirrors the locus; every metric
+            convention in `kinematics.forward_kinematics_2cable` is -1:
+            the -y cable is pulled and the arm curls downwards, with the
+            +y cable on the convex side.  The sign only mirrors the locus; every metric
             reported below is invariant under it.
 
     Returns:
@@ -861,23 +861,26 @@ def packed_spiral_deviation(arm: ArmGeometry) -> SpiralDeviation:
     choice of where the spiral is cut and how the base is oriented, so
     what is measured is the *shape* error of the discretisation.
 
-    The 2-cable arm curls with the opposite handedness to the spiral of
-    Figure 1B in the paper (pulling the +y cable lengthens it, which
-    curls the arm downwards).  The comparison therefore uses the
-    mirrored spiral; a global mirror does not affect the shape.
+    The chain starts at the root (the largest unit) and the 2-cable arm
+    bends toward -y, so it runs clockwise and inward: that is the spiral
+    r = a e^{b q} traversed from the root angle down to the tip angle
+    theta_start.
 
-    The discretisation steps each unit along its midpoint tangent, so
-    the deviation is third order in the angular step: halving dtheta
-    reduces it by about 8x.
+    The discretisation steps each unit along its midpoint tangent with the
+    unit's arc length as the step, which is longer than the chord by a
+    factor 1 + O(dtheta^2), the same for every unit.  The chain is therefore
+    a slightly enlarged copy of the spiral polygon and the deviation is
+    second order in the angular step: halving dtheta reduces it by 4x.
     """
     phi = np.full(arm.n_units, arm.nominal_bend_per_unit)
     points, _ = arm.unit_end_poses(phi, alpha=math.pi)
     chain = points[:, :2]
 
-    q = np.arange(arm.n_units + 1) * arm.dtheta
+    # Unit boundaries from the root (q = theta_start + N dtheta) to the tip
+    q = arm.theta_start + np.arange(arm.n_units, -1, -1) * arm.dtheta
     spiral = np.stack([
         arm.a * np.exp(arm.b * q) * np.cos(q),
-        -arm.a * np.exp(arm.b * q) * np.sin(q),
+        arm.a * np.exp(arm.b * q) * np.sin(q),
     ], axis=1)
 
     # Best rigid motion: minimise sum |R spiral + t - chain|^2.
@@ -890,7 +893,7 @@ def packed_spiral_deviation(arm: ArmGeometry) -> SpiralDeviation:
 
     # Analytic arc length of the spiral over the same angular span.
     exact_len = (
-        math.sqrt(1.0 + arm.b ** 2) * arm.a
+        math.sqrt(1.0 + arm.b ** 2) * arm.a * math.exp(arm.b * arm.theta_start)
         * (math.expm1(arm.b * arm.n_units * arm.dtheta)) / arm.b
     )
     arc_err = (arm.total_length - exact_len) / exact_len

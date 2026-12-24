@@ -381,29 +381,21 @@ def _arm_to_curvature_grid(
     """Convert per-unit bend angles to (s_grid, kappa_b) for the capstan.
 
     The curvature on each unit's neutral axis is kappa_i = phi_i / L_i
-    (constant-curvature assumption).  We sample each unit at its midpoint and
-    concatenate.
+    (constant-curvature assumption).  The grid has both ends of every unit,
+    so s repeats at each joint; the wrap integral is exactly sum(phi).
     """
     phi = np.asarray(phi, dtype=float)
     L = arm.unit_arc_lengths
-    # Per-unit curvature (kappa = phi / L)
     kappa_units = phi / np.maximum(L, 1e-12)
-    # Build a grid with N+1 sample points (entry and exit of each unit)
-    s = np.zeros(arm.n_units + 1)
-    s[1:] = np.cumsum(L)
-    # Curvature grid: kappa at the exit of each unit equals the curvature of
-    # that unit (the unit is at constant curvature from entry to exit).
-    kappa = np.zeros(arm.n_units + 1)
-    kappa[1:] = kappa_units
-    # The "midpoint" curvature (more accurate for capstan integration):
-    # we add a midpoint sample
-    s_mid = 0.5 * (s[:-1] + s[1:])
-    kappa_mid = kappa_units
-    s_grid = np.concatenate([s, s_mid])
-    kappa_b = np.concatenate([kappa, kappa_mid])
-    # Sort by s (the midpoints are already in order)
-    idx = np.argsort(s_grid)
-    return s_grid[idx], kappa_b[idx]
+    s = np.concatenate([[0.0], np.cumsum(L)])
+    # Each unit is a constant-curvature arc.  Sample it at both of its ends
+    # with its own curvature, so neighbouring units share an s value at the
+    # joint and the trapezoid rule gives the wrap exactly (sum of phi),
+    # whatever the unit sizes.  (Samples at the unit ends with the curvature
+    # of only one neighbour made the wrap depend on the size ratio.)
+    s_grid = np.repeat(s, 2)[1:-1]          # s0, s1, s1, s2, s2, ..., sN
+    kappa_b = np.repeat(kappa_units, 2)     # k0, k0, k1, k1, ...
+    return s_grid, kappa_b
 
 
 # ---------------------------------------------------------------------------
