@@ -2,7 +2,7 @@
 
 相对论文 Wang / Freris / Wei, *Device* 3:100646 (arXiv:2303.09861) 的理论扩展实现清单。基线为仓库原始 `spiral.py` / `design.py` / `viz.py` / `export_cad.py`。
 
-**统计：11 项创新中已完成 7 项 · 部分完成 2 项 · 未开工 2 项 · 清单外额外 6 项 · 16 个新增模块 10,115 行非空代码 · 测试 214 passed / 7 skipped**
+**统计：11 项创新中已完成 7 项 · 部分完成 2 项 · 未开工 2 项 · 清单外额外 6 项 · 16 个新增模块 10,119 行非空代码 · 测试 214 passed / 7 skipped**
 
 逐项「是什么 / 为什么要改进」见 [INNOVATIONS_MEANINGS.md](INNOVATIONS_MEANINGS.md)；论文缺口与自身短板对照见 [INNOVATIONS_GAPS.md](INNOVATIONS_GAPS.md)。
 
@@ -38,17 +38,17 @@
 | `mechanics.py` | 718 | #6 Capstan + #7 接触曲率 |
 | `innovations_panel.py` | 676 | GUI 面板 |
 | `variable_spiral.py` | 618 | #1 变螺距 `b(s)` |
-| `contact_stability.py` | 606 | #7b 抓取稳定性（绳/带模型） |
+| `contact_stability.py` | 610 | #7b 抓取稳定性（绳/带模型） |
 | `tendon_statics_3d.py` | 641 | #4 弹性静力学逆运动学（3 缆、球关节） |
 | `kinematics.py` | 562 | #4 几何逆运动学（`controller.py`、`workspace.py` 仍用） |
 | `spiral_family.py` | 545 | #2 广义螺旋族 |
 | `variable_mujoco.py` | 491 | MuJoCo 导出 + RL 环境 |
 | `jamming.py` | 464 | 变刚度自锁（额外） |
 | `controller.py` | 408 | 摩擦补偿控制器 |
-| `arm_grasp.py` | 407 | #7b SpiRob 握力（铰链力矩平衡） |
+| `arm_grasp.py` | 410 | #7b SpiRob 握力（铰链力矩平衡） |
 | `optimal_design.py` | 388 | #1 逆问题：最优 `b(s)` |
 | `conchospiral.py` | 383 | 3D 曲率+扭转（额外） |
-| **合计** | **10,115** | 16 个新增模块 |
+| **合计** | **10,119** | 16 个新增模块 |
 
 ---
 
