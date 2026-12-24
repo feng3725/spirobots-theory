@@ -72,6 +72,7 @@ from spiral_robot import (
     simulate_rod,
     build_linearized_matrices,
     modal_analysis,
+    rigid_mode_tolerance,
     mode_planarity,
     string_wave_speeds,
     string_mode_frequencies,
@@ -701,6 +702,16 @@ def test_critical_tension_for_buckling():
     assert abs(critical_tension_for_buckling(L / 2, EI) / T1 - 4.0) < 1e-9
 
 
+def test_rigid_mode_tolerance_ignores_rounding_noise():
+    """Rigid-body eigenvalues that come out as rounding noise (here 4.3e-11
+    against a largest eigenvalue of 1.4e5, i.e. about 1e-6 Hz) must not be
+    taken as the fundamental; the softest elastic mode (0.44) must be."""
+    w2 = np.array([0.0, 4.3e-11, 0.44, 0.44, 4.6, 1.4e5])
+    tol = rigid_mode_tolerance(w2)
+    assert 4.3e-11 < tol < 0.44
+    assert rigid_mode_tolerance(np.array([])) == 0.0
+
+
 def test_modal_frequencies_increase_with_EI():
     """A stiffer arm must wh less: fundamental frequency rises with EI."""
     n = 31
@@ -1182,6 +1193,7 @@ def main() -> int:
         test_energy_conserved_without_damping,
         test_string_dispersion_verified,
         test_critical_tension_for_buckling,
+        test_rigid_mode_tolerance_ignores_rounding_noise,
         test_modal_frequencies_increase_with_EI,
         test_simulation_runs_and_damps,
         test_spiral_vs_straight_fundamental,

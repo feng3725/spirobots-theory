@@ -63,6 +63,24 @@ from .kinematics import (
     jacobian_2cable,
     jacobian_3cable,
 )
+from .tendon_statics import (
+    ElasticIKResult,
+    TendonArm,
+    TendonStatics,
+    inverse_kinematics_elastic,
+    tendon_equilibrium,
+    tension_for_total_bend,
+)
+from .arm_grasp import (
+    CircleClearance,
+    FreeObjectResult,
+    WrapResult,
+    circle_clearance,
+    free_object_equilibrium,
+    unit_outlines,
+    unit_poses,
+    wrap_equilibrium,
+)
 from .controller import (
     Controller2CStep,
     Controller3CStep,
@@ -124,6 +142,7 @@ from .whipping import (
     internal_forces,
     mode_planarity,
     modal_analysis,
+    rigid_mode_tolerance,
     modal_spectrum_comparison,
     format_spectrum_comparison,
     rod_dissipation,
@@ -225,6 +244,22 @@ __all__ = [
     "forward_cable_to_shape",
     "jacobian_2cable",
     "jacobian_3cable",
+    # tendon statics (elastic IK)
+    "TendonArm",
+    "TendonStatics",
+    "ElasticIKResult",
+    "tendon_equilibrium",
+    "inverse_kinematics_elastic",
+    "tension_for_total_bend",
+    # SpiRob grip on a cylinder (hinge moment balance)
+    "CircleClearance",
+    "WrapResult",
+    "FreeObjectResult",
+    "unit_poses",
+    "unit_outlines",
+    "circle_clearance",
+    "wrap_equilibrium",
+    "free_object_equilibrium",
     # controller
     "Controller2CStep",
     "Controller3CStep",
@@ -283,6 +318,7 @@ __all__ = [
     "simulate_rod",
     "build_linearized_matrices",
     "modal_analysis",
+    "rigid_mode_tolerance",
     "mode_planarity",
     "modal_spectrum_comparison",
     "format_spectrum_comparison",
