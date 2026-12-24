@@ -7,7 +7,7 @@ original SpiRobs toolkit (`spiral_robot/spiral.py`, `spiral_robot/design.py`).
 |---|---|---|---|
 | 1 | Variable-pitch `b(s)` generalized spiral | `variable_spiral.py` | `sample_arc_length_spiral`, `sample_generalized_spiral` |
 | 2 | Generalized spiral families (is the log spiral optimal?) | `spiral_family.py` | `family_by_name`, `family_landscape`, `compare_families` |
-| 4 | Complete inverse kinematics (cable → shape) | `tendon_statics.py`, `kinematics.py` | `inverse_kinematics_elastic`, `tendon_equilibrium`; geometric: `inverse_kinematics_2cable`, `inverse_kinematics_3cable` |
+| 4 | Complete inverse kinematics (cable → shape) | `tendon_statics.py`, `tendon_statics_3d.py`, `kinematics.py` | `inverse_kinematics_elastic`, `tendon_equilibrium` (2 cables), `inverse_kinematics_elastic_3d`, `tendon_equilibrium_3d` (3 cables); geometric: `inverse_kinematics_2cable`, `inverse_kinematics_3cable` |
 | 6 | Capstan friction distributed-parameter model | `mechanics.py` | `solve_capstan_tension`, `required_mu_for_tension_ratio` |
 | 7 | Contact-state curvature correction | `mechanics.py` | `contact_curvature_correction` |
 | 7b | SpiRob grip on a cylinder (hinge moment balance) | `arm_grasp.py` | `wrap_equilibrium`, `free_object_equilibrium` |
@@ -23,9 +23,9 @@ cd design-tool
 python -m pytest tests/ -q
 ```
 
-Expected output: 199 passed, 7 skipped (the 7 are GUI tests that need
+Expected output: 214 passed, 7 skipped (the 7 are GUI tests that need
 PySide6; the MuJoCo tests in `test_tendon_statics.py` skip without
-`mujoco`, and so do those in `test_arm_grasp.py`).
+`mujoco`, and so do those in `test_tendon_statics_3d.py` and `test_arm_grasp.py`).
 
 ---
 
@@ -228,11 +228,11 @@ forward map: `(a, b, q₀) → shape`.  It does not provide:
 This module fills those gaps for the discretized, log-spiral arm
 with either 2 cables (planar, 1 DOF bend) or 3 cables (3-D, 2 DOF bend).
 
-There are two models.  `tendon_statics.py` computes the shape from the
-statics of the chain and is the one to use for the 2-cable arm.
-`kinematics.py` is the original geometric model (one cable offset,
-tip-first bending); it stays for the 3-cable arm and for the modules that
-call it (`controller.py`, `workspace.py`).
+There are two models.  `tendon_statics.py` (2 cables, hinges) and
+`tendon_statics_3d.py` (3 cables, ball joints) compute the shape from the
+statics of the chain and are the ones to use.  `kinematics.py` is the
+original geometric model (one cable offset, tip-first bending); it stays
+for the modules that call it (`controller.py`, `workspace.py`).
 
 ### Elastic statics (`tendon_statics.py`)
 
@@ -315,8 +315,57 @@ to 4.4 mm at the tip).
 be passed in; MuJoCo cannot check it, because its tendon `frictionloss`
 is a soft constraint and the arm still creeps to the frictionless
 equilibrium (1 N of frictionloss at 3 N of tension: same end state within
-2e-7° after 10 s).  Gravity, contact and the 3-cable (ball-joint) arm
-are not covered.
+2e-7° after 10 s).  Gravity and contact are not covered here (contact:
+see #7b, `arm_grasp.py`).
+
+### Elastic statics with 3 cables (`tendon_statics_3d.py`)
+
+The 3-cable export has ball joints instead of hinges: an isotropic spring
+`k_j` (MuJoCo's ball spring torque is `−k θ` for the rotation vector `θ`,
+checked) and a cone limit `|θ_j| ≤ Δθ` on the total rotation angle.  Each
+gap still depends on one joint only, so the equilibrium splits into one
+3-D torque balance per joint, `k_j θ_j + Σ_c T_c (p_c × n_c) = 0`, with
+`p = R(θ)B` and `n` the unit vector along the gap.  Each joint is solved for
+its global energy minimum inside the cone (grid, then Newton, and Newton
+on the KKT system where the cone binds).  The IK is the same dual problem
+as in 2-D, with three tensions.
+
+```python
+from spiral_robot import TendonArm3D, tendon_equilibrium_3d, inverse_kinematics_elastic_3d
+
+arm = TendonArm3D.from_mujoco("robot_3cable.xml")    # or TendonArm3D.self_similar(...)
+st = tendon_equilibrium_3d(arm, [10.0, 4.0, 0.0])    # st.theta: (J, 3) rotation vectors
+ik = inverse_kinematics_elastic_3d(arm, st.cable_lengths)   # ik.tensions -> [10, 4, 0]
+```
+
+**Against MuJoCo** (`python check_tendon_statics_3d_mujoco.py`; fixture
+`tests/fixtures/spirob_default_3cable.xml`: the default design exported by
+the upstream `xml_generator` with 3 cables and ball joints, see
+`tests/fixtures/export_3cable.py`):
+
+| T1, T2, T3 (N) | total bend | joint error | IK tensions from MuJoCo lengths (N) | tip-first rule, same total bend: tip miss |
+|---|---|---|---|---|
+| 1, 0, 0 | 29.9° | 4e-10° | 1.0000, 0, 0 | 42 mm |
+| 10, 0, 0 | 289.6° | 2e-10° | 10.0000, 0, 0 | 191 mm |
+| 30, 0, 0 | 540.2° | 9e-11° | 30.0000, 0, 0 | 132 mm |
+| 0, 0, 10 | 289.6° | 2e-10° | 0, 0, 10.0000 | 191 mm |
+| 3, 2, 0 | 79.7° | 9e-10° | 3.0000, 2.0000, 0 | 101 mm |
+| 10, 4, 0 | 261.3° | 1e-9° | 10.0000, 4.0000, 0 | 188 mm |
+| 8, 3, 1 | 190.3° | 7e-10° | 8.0000, 3.0000, 1.0000 | 174 mm |
+
+One cable alone gives exactly the 2-cable result (the hinge model with the
+same holes).  When two cables pull, the bend lies between their holes and
+some joints reach the cone limit before the moment arms vanish: 1, 2 and
+7 joints for 20/5/0, 10/20/3 and 20/20/0 N.  MuJoCo's joint limits are
+soft (20 ms time constant), so there its joints overshoot the cone, to
+30.5°, 31.7° and 41.7°, and the shape differs from the model by up to
+10° per joint and 10.6 mm at the tip.  With stiff limits (0.05 ms) the
+overshoot falls to 0.03° and the difference to 0.02° and 0.01 mm.
+
+The design tool in this repository (`xml_generator.py`, not yet synced
+with upstream) writes ball joints without a limit; upstream added the
+±Δθ cone in commit 19beef6, which is what the fixture has.
+`TendonArm3D` takes the limit from the model either way.
 
 ### Geometric model (`kinematics.py`)
 

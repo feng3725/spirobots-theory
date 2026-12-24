@@ -38,7 +38,9 @@ as the MuJoCo export, the tip-first shape puts the tip 42-191 mm away
 from MuJoCo's (1-60 N), and the offset d that reproduces the bend drifts
 from 10.3 to 13.8 mm with tension.  `tendon_statics.py` solves the
 statics with per-unit holes and matches MuJoCo to 1e-9 deg; use
-`inverse_kinematics_elastic` there for cable lengths -> shape.
+`inverse_kinematics_elastic` there for cable lengths -> shape, and
+`tendon_statics_3d.inverse_kinematics_elastic_3d` for 3 cables (the same
+tip-first rule misses the tip by 42-191 mm there too).
 
 Unit order: index 0 is the root (the largest unit, fixed to the base) and
 index N-1 the tip (the smallest), as in the paper (Eq. 5: the tip at the

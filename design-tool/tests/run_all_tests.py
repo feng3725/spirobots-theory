@@ -16,6 +16,7 @@ TEST_SCRIPTS = [
     "test_innovations_v2.py",
     "test_theory_v3.py",
     "test_tendon_statics.py",
+    "test_tendon_statics_3d.py",
     "test_arm_grasp.py",
     "integration_closed_loop.py",
     "reproduce_paper.py",

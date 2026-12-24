@@ -71,6 +71,13 @@ from .tendon_statics import (
     tendon_equilibrium,
     tension_for_total_bend,
 )
+from .tendon_statics_3d import (
+    ElasticIKResult3D,
+    TendonArm3D,
+    TendonStatics3D,
+    inverse_kinematics_elastic_3d,
+    tendon_equilibrium_3d,
+)
 from .arm_grasp import (
     CircleClearance,
     FreeObjectResult,
@@ -251,6 +258,12 @@ __all__ = [
     "tendon_equilibrium",
     "inverse_kinematics_elastic",
     "tension_for_total_bend",
+    # tendon statics, 3 cables and ball joints
+    "TendonArm3D",
+    "TendonStatics3D",
+    "ElasticIKResult3D",
+    "tendon_equilibrium_3d",
+    "inverse_kinematics_elastic_3d",
     # SpiRob grip on a cylinder (hinge moment balance)
     "CircleClearance",
     "WrapResult",

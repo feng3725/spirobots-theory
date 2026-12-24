@@ -72,8 +72,9 @@ slack.
 
 Limits.  Friction in the holes is not modelled inside the solver, but
 `tendon_equilibrium` accepts a tension per gap, so a capstan profile
-(see `mechanics.py`) can be passed in.  Gravity, contact and the 3-cable
-(ball-joint) arm are not covered.
+(see `mechanics.py`) can be passed in.  Gravity and contact are not
+covered here; the 3-cable (ball-joint) arm is in `tendon_statics_3d.py` and
+contact with an object in `arm_grasp.py`.
 
 Sign convention vs. MuJoCo.  The design tool's hinges turn about +x of
 the link frame, so a positive MuJoCo angle closes the -y side.  Here
@@ -827,7 +828,10 @@ def inverse_kinematics_elastic(
     st, D, grad = dual_parts(T)
     for it in range(1, max_iter + 1):
         # Cables at T = 0 that want to stay slack are fixed; the rest move.
-        free = (T > 0.0) | (grad > 0.0)
+        # A slack cable is released only if it is longer than requested by
+        # more than the tolerance (a slack cable measured in MuJoCo has
+        # exactly its path length, so its gap is round-off).
+        free = (T > 0.0) | (grad > length_tol)
         free &= np.isfinite(L)
         viol = np.where(free, np.abs(grad), 0.0)
         if np.max(viol, initial=0.0) < length_tol:
