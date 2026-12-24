@@ -51,14 +51,17 @@ A free object
 For all four wraps above there is no equilibrium near the wrap: the arm's
 net push on the object (3.8-11.6 N) is not balanced, and the object
 leaves.  MuJoCo agrees: released without friction, the object is
-expelled.  With unit-object friction 0.5 or 1.0 MuJoCo's object slides
-13-29 cm along the arm into the coil and jams there; its pull-off force
-is then 0.4-2.2 N and differs by less than 2 % between mu = 0.5 and 1.0,
-while the belt formula T (1 - e^{-2 pi mu}) predicts 19-40 N.  (In the one
-case also run at lower friction, mu = 0.2 held 12 % more and mu = 0.1 did
-not hold at all.)  A model
-of that frictional hold needs an incremental contact analysis (the free
-units between the contacts deflect as the load grows) and is not
+expelled.  With unit-object friction 0.2-1.0 MuJoCo's object slides
+13-29 cm along the arm into the coil and jams there (one wrap is expelled
+at 0.2).  Under a load raised in 0.25 N steps it then stays in the coil
+up to 3.0-4.25 N at 20 N of cable tension and 9.5-12.0 N at 40 N, and
+escapes above that.  The escape load hardly depends on the friction
+(at most one 0.25 N step between mu = 0.2 and 1.0) and is close to the
+net push of the arm on the fixed object computed above (3.8-3.9 N and
+10.1-11.6 N), an observation on four wraps, not a derived bound.  The
+belt formula T (1 - e^{-2 pi mu}) gives 14-40 N.  Long before it escapes
+the object moves with the load: 10 mm at 0.3-2.1 N, because the coil is
+soft.  A quasi-static model of the jammed hold and its escape is not
 implemented here.
 
 Conventions are those of `tendon_statics.py`: planar base frame, x along

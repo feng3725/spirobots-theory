@@ -604,13 +604,28 @@ carries 2.0 N; the totals still agree to 3 %.
 **Releasing the object.**  In all four wraps the arm pushes the object
 with a net 3.8–11.6 N, so without friction there is no equilibrium and the
 object is expelled; the model and MuJoCo agree on this in every case.
-With unit–object friction 0.5 or 1.0, MuJoCo's object slides 13–29 cm
-along the arm into the coil and jams there.  Pulled at 2 N/s it then
-holds 0.4–2.2 N (less than 2 % difference between μ = 0.5 and 1.0), where
-the belt formula with the cable tension, `T(1 − e^{−2πμ})`, gives 19–40 N.
-The frictional hold needs an incremental contact model (the free units
-between the contacts deflect as the load grows) and is not implemented;
-the script prints the MuJoCo numbers for reference.
+With unit–object friction 0.2–1.0, MuJoCo's object slides 13–29 cm
+along the arm into the coil and jams there (one wrap is expelled at
+μ = 0.2).  A load raised in 0.25 N steps of 2 s each then shows:
+
+| object | cable | escape load (μ 0.2 / 0.5 / 1.0, pull +y) | escape load (μ 0.5, ±x) | load at 10 mm (μ 0.5, +y) | net push on the fixed object (model) | belt formula `T(1 − e^{−2πμ})` |
+|---|---|---|---|---|---|---|
+| R 30 mm beside unit 9 | 20 N | 3.75 / 3.75 / 3.50 N | 3.75 / 3.00 N | 0.61 N | 3.9 N | 14–20 N |
+| R 15 mm beside unit 12 | 40 N | 11.75 / 11.75 / 11.75 N | 12.00 / 11.75 N | 1.70 N | 11.6 N | 29–40 N |
+| R 25 mm beside unit 10 | 20 N | 4.00 / 4.00 / 3.75 N | 4.25 / 3.75 N | 0.61 N | 3.8 N | 14–20 N |
+| R 30 mm beside unit 5 | 40 N | expelled / 11.00 / 11.00 N | 11.50 / 9.50 N | 2.03 N | 10.1 N | 29–40 N |
+
+("Escape load" is the last load held; the object escapes at the next step.)
+The escape load hardly depends on μ and sits near the arm's net push on
+the fixed object.  That is an observation on four wraps, not a derived
+bound: the jammed state comes from a dynamic slide into the coil.
+Friction is needed for the jam (at μ = 0.1 the object is expelled, tried
+on one wrap), but above μ = 0.2 it hardly changes the escape load.
+Long before it escapes the
+object follows the load, 10 mm at 0.3–2.1 N, because the coil is soft;
+an earlier version of the script stopped at that 10 mm and reported it as
+the pull-off force.  A quasi-static model of the jammed hold is not
+implemented.
 
 ---
 
