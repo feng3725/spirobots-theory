@@ -17,11 +17,14 @@ object sits 2 mm from the +y face of a chosen unit, the +y cable pulls.
    neighbouring units.
 2. The same wraps, then the object is released (frictionless).  The model
    (`free_object_equilibrium`) and MuJoCo are asked whether it stays.
-3. Reference only, no model: with unit-object friction 0.5 and 1.0, the
-   object is released, left to settle for 3 s and pulled at 2 N/s along
-   three directions until it moves 10 mm.  Printed next to the belt
-   formula of contact_stability.py, which would give a capacity of
-   T (1 - e^{-mu 2 pi}) for a full wrap.
+3. Reference only, no model: with unit-object friction 0.2, 0.5 and 1.0,
+   the object is released and left to settle for 3 s.  A load on the
+   object then rises in steps of 0.25 N, each held 2 s, until the object
+   loses contact with the arm (escape).  Reported: the last load held, and
+   the load at which the object has moved 10 mm.  The second is set by the
+   arm's compliance, not by the grip: the object keeps moving with the load
+   long before it escapes.  Printed next to the belt formula of
+   contact_stability.py with the cable tension as T_root, T (1 - e^{-2 pi mu}).
 """
 
 from __future__ import annotations
@@ -133,22 +136,42 @@ def release(m, d, t_settle: float):
     return float(np.linalg.norm(d.qpos[qa[:2]])), float(np.max(np.abs(d.qvel[va[:2]])))
 
 
-def pull_off(m, d, direction, rate=2.0, f_max=40.0, slip=0.010) -> float:
-    """Pull the object along `direction` (base frame) until it moves `slip`."""
+def escape_staircase(m, d, direction, step=0.25, hold=2.0, f_max=40.0):
+    """Load the object along `direction` (base frame) in steps of `step` N,
+    each held `hold` s.  Returns (last load held, load at 10 mm, list of
+    (load, displacement)); the object has escaped when no unit touches it
+    or it has moved 0.5 m."""
     import mujoco
 
     ob = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "object")
     p0 = d.xpos[ob].copy()
     v = np.array([0.0, direction[1], direction[0]], dtype=float)
     v /= np.linalg.norm(v)
-    t, dt = 0.0, m.opt.timestep
-    while rate * t < f_max:
-        d.xfrc_applied[ob, :3] = rate * t * v
-        mujoco.mj_step(m, d)
-        t += dt
-        if np.linalg.norm(d.xpos[ob] - p0) > slip:
-            return rate * t
-    return float("inf")
+    path = [(0.0, 0.0)]
+    F = step
+    while F <= f_max + 1e-9:
+        d.xfrc_applied[ob, :3] = F * v
+        for _ in range(int(round(hold / m.opt.timestep))):
+            mujoco.mj_step(m, d)
+        disp = float(np.linalg.norm(d.xpos[ob] - p0))
+        if not np.any(unit_contact_forces(m, d, n_units=_n_units(m)) > 1e-6) or disp > 0.5:
+            break
+        path.append((F, disp))
+        F += step
+    held = path[-1][0]
+    at10 = float("nan")
+    for (f0, x0), (f1, x1) in zip(path[:-1], path[1:]):
+        if x0 < 0.010 <= x1:
+            at10 = f0 + (f1 - f0) * (0.010 - x0) / (x1 - x0)
+            break
+    return held, at10, path
+
+
+def _n_units(m) -> int:
+    import mujoco
+
+    return sum(1 for b in range(m.nbody)
+               if (mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, b) or "").startswith("link"))
 
 
 CASES = [  # (unit beside the object, radius m, tension N)
@@ -202,27 +225,25 @@ def main() -> int:
               f"{'held' if mj_held else 'not held'} (moved {drift * 1e3:.0f} mm) |")
         ok &= fr.held == mj_held
 
-    print("\n3. reference: MuJoCo pull-off with unit-object friction (no model)\n")
-    print("| object | T | mu | after release | pull-off +y / +x / -x (N) | belt formula T(1-e^{-2 pi mu}) |")
-    print("|---|---|---|---|---|---|")
+    print("\n3. reference: MuJoCo escape load with unit-object friction (no model)\n")
+    print("| object | T | mu | pull | after release | held up to (N) | load at 10 mm (N) | belt formula T(1-e^{-2 pi mu}) |")
+    print("|---|---|---|---|---|---|---|---|")
+    runs = [(mu, (0.0, 1.0), "+y") for mu in (0.2, 0.5, 1.0)] + [
+        (0.5, (1.0, 0.0), "+x"), (0.5, (-1.0, 0.0), "-x")]
     for unit, R, T in CASES:
         c, _ = wraps[(unit, R, T)]
-        for mu in (0.5, 1.0):
-            row = []
-            settled = ""
-            for direction in ((0.0, 1.0), (1.0, 0.0), (-1.0, 0.0)):
-                m = build_scene(c, R, mu=mu, timeconst=1e-3, timestep=2e-4)
-                d = mujoco_wrap(arm, m, T)
-                drift, speed = release(m, d, 3.0)
-                if speed > 1e-3:
-                    settled = f"still moving after 3 s (moved {drift * 1e3:.0f} mm)"
-                    row = []
-                    break
-                settled = f"settled {drift * 1e3:.0f} mm away"
-                row.append(pull_off(m, d, direction))
+        for mu, direction, name in runs:
+            m = build_scene(c, R, mu=mu, timeconst=1e-3, timestep=2e-4)
+            d = mujoco_wrap(arm, m, T)
+            drift, speed = release(m, d, 3.0)
             belt = T * (1.0 - math.exp(-2.0 * math.pi * mu))
-            print(f"| R {R * 1e3:.0f} mm beside unit {unit} | {T:g} N | {mu:g} | {settled} | "
-                  + (" / ".join(f"{f:.2f}" for f in row) if row else "-") + f" | {belt:.1f} N |")
+            if speed > 1e-3:
+                print(f"| R {R * 1e3:.0f} mm beside unit {unit} | {T:g} N | {mu:g} | {name} | "
+                      f"expelled (moved {drift * 1e3:.0f} mm) | - | - | {belt:.1f} N |")
+                continue
+            held, at10, _ = escape_staircase(m, d, direction)
+            print(f"| R {R * 1e3:.0f} mm beside unit {unit} | {T:g} N | {mu:g} | {name} | "
+                  f"settled {drift * 1e3:.0f} mm away | {held:.2f} | {at10:.2f} | {belt:.1f} N |")
 
     print("\nPASS" if ok else "\nFAIL")
     return 0 if ok else 1

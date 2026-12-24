@@ -73,8 +73,9 @@ balance for a frictionless wrap on a fixed cylinder (shape and normal
 force per unit, checked against MuJoCo).  The frictional holding capacity
 of a free object is not modelled yet, so for a SpiRob the
 `cable_tension_max` cap here is a belt-model stand-in, not the arm's
-capacity: on the default arm MuJoCo's pull-off is 0.4-2.2 N where
-T (1 - e^{-2 pi mu}) gives 19-40 N.
+capacity: on the default arm MuJoCo's jammed object escapes at
+3.0-12.0 N, nearly independent of mu, where T (1 - e^{-2 pi mu}) gives
+14-40 N.
 
 Note on scope: the bare friction-cone criterion asks only whether SOME
 admissible contact force set exists, and for that question more gripping
