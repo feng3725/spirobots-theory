@@ -10,7 +10,7 @@ original SpiRobs toolkit (`spiral_robot/spiral.py`, `spiral_robot/design.py`).
 | 4 | Complete inverse kinematics (cable → shape) | `tendon_statics.py`, `tendon_statics_3d.py`, `kinematics.py` | `inverse_kinematics_elastic`, `tendon_equilibrium` (2 cables), `inverse_kinematics_elastic_3d`, `tendon_equilibrium_3d` (3 cables); geometric: `inverse_kinematics_2cable`, `inverse_kinematics_3cable` |
 | 6 | Capstan friction distributed-parameter model | `mechanics.py` | `solve_capstan_tension`, `required_mu_for_tension_ratio` |
 | 7 | Contact-state curvature correction | `mechanics.py` | `contact_curvature_correction` |
-| 7b | SpiRob grip on a cylinder (hinge moment balance) | `arm_grasp.py` | `wrap_equilibrium`, `free_object_equilibrium` |
+| 7b | SpiRob grip on a cylinder (hinge moment balance, friction) | `arm_grasp.py`, `arm_friction.py` | `wrap_equilibrium`, `free_object_equilibrium`, `wrap_with_friction`, `settle`, `load_path` |
 
 The original API (`sample_spiral`, `log_spiral_r`, `forward_design`,
 `inverse_design`) is preserved unchanged.  All new functions live in
@@ -23,7 +23,7 @@ cd design-tool
 python -m pytest tests/ -q
 ```
 
-Expected output: 214 passed, 7 skipped (the 7 are GUI tests that need
+Expected output: 223 passed, 7 skipped (the 7 are GUI tests that need
 PySide6; the MuJoCo tests in `test_tendon_statics.py` skip without
 `mujoco`, and so do those in `test_tendon_statics_3d.py` and `test_arm_grasp.py`).
 
@@ -651,14 +651,112 @@ to 0.65 N, and in one case (R 15 mm, 40 N) a further unit touches and
 carries 2.0 N; the totals still agree to 3 %.
 
 **Releasing the object.**  In all four wraps the arm pushes the object
-with a net 3.8–11.6 N, so without friction there is no equilibrium and the
-object is expelled; the model and MuJoCo agree on this in every case.
-With unit–object friction 0.2–1.0, MuJoCo's object slides 13–29 cm
-along the arm into the coil and jams there (one wrap is expelled at
-μ = 0.2).  A load raised in 0.25 N steps of 2 s each then shows:
+with a net 3.8–11.6 N, so without friction there is no equilibrium near
+the wrap; the object slides along the arm toward the tip.  Followed
+quasi-statically (`arm_friction.settle` with μ = 0) it slides 16–29 cm
+into the coil and comes to rest there, caged by the inner turns.  MuJoCo
+with the object's translation overdamped (50 N·s/m) ends at the same
+place, within 0.0–1.4 mm; undamped MuJoCo throws the object out in three
+of the four wraps.  So without friction, losing the object is a matter of
+its momentum, not of a missing resting place (`check_arm_friction_mujoco.py`,
+part D).
 
-| object | cable | escape load (μ 0.2 / 0.5 / 1.0, pull +y) | escape load (μ 0.5, ±x) | load at 10 mm (μ 0.5, +y) | net push on the fixed object (model) | belt formula `T(1 − e^{−2πμ})` |
-|---|---|---|---|---|---|---|
+### SpiRob grip with friction (`arm_friction.py`)
+
+With friction the grip depends on the path, so `arm_friction.py` follows
+it in small quasi-static steps.  Every step minimises the arm's elastic
+and cable energy, minus the work of the load, plus a stiff normal penalty
+(10⁶ N/m) for every unit outline against the cylinder, plus Coulomb
+friction with a stick stiffness (10⁶ N/m) and memory: the slip of the
+object over each unit is linearised over the step, and its friction
+force is carried from step to step and capped at μN.  The normal forces in
+the friction term are lagged and iterated to agreement.  Steps are capped
+at 0.2 mm of object travel and 0.01 rad per hinge, so when the object has
+no equilibrium nearby it slides along a pseudo-time path until it jams
+again or leaves.  `wrap_with_friction` curls the arm onto a held object,
+`settle` releases it or holds a load, `load_path` raises a load in steps.
+
+```python
+from spiral_robot import FrictionParams, wrap_with_friction, settle, load_path
+
+prm = FrictionParams(mu=0.5)
+st = wrap_with_friction(arm, [20.0, 0.0], center, radius, prm)          # object held
+rel = settle(arm, st, [20.0, 0.0], [0.0, 0.0], radius, prm, escape_distance=0.6)  # release
+lp = load_path(arm, rel.state, [20.0, 0.0], [0.25 * k for k in range(1, 81)], (0, 1), radius, prm)
+# lp.held_up_to: last load held (N); lp.displacement, lp.states
+```
+
+**Against MuJoCo** (`python check_arm_friction_mujoco.py --jobs 8`; the
+four wraps, MuJoCo contacts 0.2 ms, timestep 0.05 ms).  In MuJoCo the arm
+curls onto the held object, the object is released and settles for 3 s,
+mostly by sliding 13–29 cm into the coil, where it jams; a load then rises
+in 0.25 N steps held 2 s each until the object leaves.  The model starts
+from MuJoCo's jammed state (angles, object position, per-unit normal and
+friction forces) and raises the same load:
+
+| object | cable | last load held, μ 0.5: +y / +x / −x, model (MuJoCo) | displacement at 1 N, +y, model / MuJoCo | model with μ = 0 from the same state, +y / +x / −x |
+|---|---|---|---|---|
+| R 30 mm beside unit 9 | 20 N | 3.75 (3.75) / 4.00 (4.00) / 3.25 (3.25) N | 16.5 / 16.5 mm | 0 / 4.00 / 0 N |
+| R 15 mm beside unit 12 | 40 N | 11.75 (11.75) / 11.75 (11.75) / 11.50 (11.75) N | 5.8 / 5.8 mm | 11.75 / 11.75 / 11.50 N |
+| R 25 mm beside unit 10 | 20 N | 4.00 (4.00) / 4.25 (4.25) / 3.75 (3.75) N | 16.8 / 16.8 mm | 4.00 / 4.25 / 0 N |
+| R 30 mm beside unit 5 | 40 N | 11.00 (11.00) / 11.50 (11.50) / 9.50 (9.50) N | 3.6 / 3.6 mm | 0 / 11.25 / 0 N |
+
+Friction and rolling (pull +y, last load held, model / MuJoCo):
+
+| object | μ 0.2 | μ 1.0 | rotation locked, μ 0.5 | rotation locked, μ 1.0 |
+|---|---|---|---|---|
+| R 30 mm beside unit 9 | 3.75 / 3.75 | 3.75 / 3.75 | expelled after release (MuJoCo) | expelled (MuJoCo) |
+| R 15 mm beside unit 12 | 11.50 / 11.75 | 11.75 / 11.75 | ≥ 20 / ≥ 20 | ≥ 20 / ≥ 20 |
+| R 25 mm beside unit 10 | 4.00 / 4.00 | 4.00 / 4.00 | 7.25 / 7.25 | 15.00 / 14.00 |
+| R 30 mm beside unit 5 | expelled (MuJoCo) | 11.00 / 11.00 | 12.75 / 12.75 | 18.00 / 17.75 |
+
+With the object free to turn, all 23 comparisons agree within one load
+step (21 identical).  With its rotation locked (MuJoCo: a 10⁶ N·m·s/rad
+damper on its hinge; 10³ still let it turn 0.75° and changed the result),
+5 of 6 agree within one step and one differs by 1 N (7 %).  MuJoCo itself
+gives 13.5–14.0 N for that case depending on how long each load step is
+held or ramped; the model gives 15.0 N for every step size and contact
+stiffness tried.
+
+What it shows:
+
+* The size of μ hardly matters, because the object rolls.  With its
+  rotation free the last load held is the same for μ = 0.2, 0.5 and 1.0
+  (at most one step apart): the object turns along the units instead of
+  sliding on them.  Locking its rotation lets friction work: beside unit 10
+  the hold rises from 4 N to 7.25 N (μ 0.5) and 15 N (μ 1.0), beside unit 5
+  from 11 N to 12.75 N and 18 N, beside unit 12 from 11.75 N to more than
+  20 N.
+* Friction is needed in about half the cases: from the same jammed state
+  the model with μ = 0 holds 7 of the 12 (wrap, direction) cases, 6 at the
+  same load and one a step lower (the coil cages the object), and none of
+  the other 5.  In the one of those 5 that was also run at μ = 0.2 (beside
+  unit 9, +y), 0.2 holds as much as 1.0.
+* The escape loads, 3.25–4.25 N at 20 N of cable tension and 9.5–11.75 N
+  at 40 N, sit near the arm's net push on the fixed object (3.8–11.6 N)
+  and far below the belt formula `T(1 − e^{−2πμ})` with the cable tension
+  (14–40 N).
+* Long before it escapes the object follows the load (10 mm at 0.3–2.1 N),
+  because the coil is soft.
+
+Model only (the model wraps, releases and loads, μ 0.5): the object jams
+1–9 mm from where it jams in MuJoCo, and the model agrees with MuJoCo on
+whether it stays after the release in 17 of 20 settings (it keeps it in
+three where MuJoCo throws it out).  The loads held agree within one step
+in 5 of 12 cases.  The model holds 3.5 N where MuJoCo holds 9.5 N (beside
+unit 5, −x) and nothing where MuJoCo holds 3.25 N (beside unit 9, −x), both
+cases that need friction, and 1 N more than MuJoCo in all three directions
+beside unit 12, where the jam lies 1 mm from MuJoCo's.  The arm's shape and
+friction state after a slide depend on the slide's dynamics, which the
+quasi-static slide does not reproduce; starting from a known jammed state
+(a measured one, or MuJoCo's) is the reliable use.
+
+**Not covered.**  One cylinder in the bending plane, a 2-cable planar arm,
+no gravity on the object, no rolling resistance, hole friction of the
+cables not included (`tendon_equilibrium` accepts a tension per gap).
+A load path to escape takes 7–95 s on one core.
+
+---|---|---|---|---|---|---|
 | R 30 mm beside unit 9 | 20 N | 3.75 / 3.75 / 3.50 N | 3.75 / 3.00 N | 0.61 N | 3.9 N | 14–20 N |
 | R 15 mm beside unit 12 | 40 N | 11.75 / 11.75 / 11.75 N | 12.00 / 11.75 N | 1.70 N | 11.6 N | 29–40 N |
 | R 25 mm beside unit 10 | 20 N | 4.00 / 4.00 / 3.75 N | 4.25 / 3.75 N | 0.61 N | 3.8 N | 14–20 N |

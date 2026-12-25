@@ -88,6 +88,20 @@ from .arm_grasp import (
     unit_poses,
     wrap_equilibrium,
 )
+from .arm_friction import (
+    FrictionParams,
+    GraspState,
+    LoadPathResult,
+    SettleResult,
+    StepInfo,
+    contact_state,
+    force_balance,
+    friction_step,
+    load_path,
+    settle,
+    slip_jacobian,
+    wrap_with_friction,
+)
 from .controller import (
     Controller2CStep,
     Controller3CStep,
@@ -273,6 +287,19 @@ __all__ = [
     "circle_clearance",
     "wrap_equilibrium",
     "free_object_equilibrium",
+    # SpiRob grip with friction (quasi-static, incremental)
+    "FrictionParams",
+    "GraspState",
+    "StepInfo",
+    "SettleResult",
+    "LoadPathResult",
+    "slip_jacobian",
+    "contact_state",
+    "friction_step",
+    "settle",
+    "load_path",
+    "wrap_with_friction",
+    "force_balance",
     # controller
     "Controller2CStep",
     "Controller3CStep",

@@ -16,7 +16,11 @@ object sits 2 mm from the +y face of a chosen unit, the +y cable pulls.
    units sink 0.3-1.1 mm into the object and the forces shift between
    neighbouring units.
 2. The same wraps, then the object is released (frictionless).  The model
-   (`free_object_equilibrium`) and MuJoCo are asked whether it stays.
+   (`free_object_equilibrium`) is asked whether there is an equilibrium near
+   the wrap, MuJoCo whether the object stays within 2 cm.  Both say no.
+   Farther along the arm the object can come to rest in the coil; whether
+   it gets there or is thrown out is dynamics (check_arm_friction_mujoco.py,
+   part D).
 3. Reference only, no model: with unit-object friction 0.2, 0.5 and 1.0,
    the object is released and left to settle for 3 s.  A load on the
    object then rises in steps of 0.25 N, each held 2 s, until the object
@@ -210,8 +214,8 @@ def main() -> int:
         ok &= w.converged and err < 0.2 and abs(tot[0] - tot[1]) < 0.02 * tot[1]
         wraps[(unit, R, T)] = (c, w)
 
-    print("\n2. released without friction: does the object stay?\n")
-    print("| object | T | model | MuJoCo after 3 s |")
+    print("\n2. released without friction: does the object stay near the wrap?\n")
+    print("| object | T | model: equilibrium within 5 cm | MuJoCo after 3 s |")
     print("|---|---|---|---|")
     for unit, R, T in CASES:
         c, w = wraps[(unit, R, T)]

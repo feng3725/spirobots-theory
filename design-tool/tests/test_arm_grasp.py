@@ -165,7 +165,7 @@ def test_wrap_rejects_overlap():
 # ---------------------------------------------------------------------------
 
 
-def test_released_object_is_not_held_without_friction():
+def test_released_object_has_no_equilibrium_near_the_wrap():
     arm = default_arm()
     c = beside_unit(arm, 9, 0.03)
     w = wrap_equilibrium(arm, [20.0, 0.0], c, 0.03)

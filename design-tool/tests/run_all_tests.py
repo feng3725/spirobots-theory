@@ -18,6 +18,7 @@ TEST_SCRIPTS = [
     "test_tendon_statics.py",
     "test_tendon_statics_3d.py",
     "test_arm_grasp.py",
+    "test_arm_friction.py",
     "integration_closed_loop.py",
     "reproduce_paper.py",
 ]

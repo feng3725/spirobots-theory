@@ -70,12 +70,12 @@ moment arm from `tendon_statics.py`, and each contact force must stay in
 the friction cone of the unit surface on the object (mu_contact, the
 unit material on the object, not the cable).  `arm_grasp.py` solves that
 balance for a frictionless wrap on a fixed cylinder (shape and normal
-force per unit, checked against MuJoCo).  The frictional holding capacity
-of a free object is not modelled yet, so for a SpiRob the
+force per unit, checked against MuJoCo), and `arm_friction.py` the
+holding capacity of a free object with friction (the load at which it
+escapes from the coil, checked against MuJoCo).  For a SpiRob the
 `cable_tension_max` cap here is a belt-model stand-in, not the arm's
-capacity: on the default arm MuJoCo's jammed object escapes at
-3.0-12.0 N, nearly independent of mu, where T (1 - e^{-2 pi mu}) gives
-14-40 N.
+capacity: on the default arm the jammed object escapes at 3.25-12 N,
+nearly independent of mu, where T (1 - e^{-2 pi mu}) gives 14-40 N.
 
 Note on scope: the bare friction-cone criterion asks only whether SOME
 admissible contact force set exists, and for that question more gripping

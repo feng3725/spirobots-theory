@@ -47,22 +47,20 @@ formula with the cable tension as T_root caps the normal force at T / mu,
 
 A free object
 -------------
-`free_object_equilibrium` lets the object move as well (frictionless).
-For all four wraps above there is no equilibrium near the wrap: the arm's
-net push on the object (3.8-11.6 N) is not balanced, and the object
-leaves.  MuJoCo agrees: released without friction, the object is
-expelled.  With unit-object friction 0.2-1.0 MuJoCo's object slides
-13-29 cm along the arm into the coil and jams there (one wrap is expelled
-at 0.2).  Under a load raised in 0.25 N steps it then stays in the coil
-up to 3.0-4.25 N at 20 N of cable tension and 9.5-12.0 N at 40 N, and
-escapes above that.  The escape load hardly depends on the friction
-(at most one 0.25 N step between mu = 0.2 and 1.0) and is close to the
-net push of the arm on the fixed object computed above (3.8-3.9 N and
-10.1-11.6 N), an observation on four wraps, not a derived bound.  The
-belt formula T (1 - e^{-2 pi mu}) gives 14-40 N.  Long before it escapes
-the object moves with the load: 10 mm at 0.3-2.1 N, because the coil is
-soft.  A quasi-static model of the jammed hold and its escape is not
-implemented here.
+`free_object_equilibrium` lets the object move as well (frictionless) and
+looks for an equilibrium within a small box around the wrap.  For all four
+wraps above there is none: the arm's net push on the object (3.8-11.6 N)
+drives it along the arm, toward the tip.  That does not mean the object
+is lost.  Followed quasi-statically (`arm_friction.settle` with mu = 0) it
+slides 16-29 cm into the coil and comes to rest at a frictionless
+equilibrium, caged by the inner turns, and MuJoCo with the object's
+translation overdamped ends at the same place (within 1.4 mm).  Without
+damping MuJoCo throws it out in three of the four wraps: expulsion is a
+matter of momentum, not of a missing equilibrium.
+
+With friction, the jam, its escape under a load and the role of mu are
+in `arm_friction.py` (quasi-static, incremental) and
+`check_arm_friction_mujoco.py`.
 
 Conventions are those of `tendon_statics.py`: planar base frame, x along
 the straight arm, y lateral, unit 0 the root, phi > 0 closes the +y side.
@@ -157,27 +155,42 @@ def circle_clearance(arm: TendonArm, phi: np.ndarray, center: Sequence[float],
     The gradient follows from the closest point p and the outward normal n:
     turning hinge j moves p by dphi_j * z x (p - h_j), so
     d gap / d phi_j = -n . (z x (p - h_j)) for the units beyond hinge j, and
-    d gap / d center = n.
+    d gap / d center = n.  All units are handled at once.
     """
     phi = arm._check_phi(phi)
     c = np.asarray(center, dtype=float).reshape(2)
-    polys = unit_outlines(arm, phi)
+    polys = unit_outlines(arm, phi)                      # (N, K, 2), counter-clockwise
     N, J = arm.n_units, arm.n_joints
-    hinges = arm.points(phi)[1:-1]                    # (J, 2)
-    gap = np.zeros(N)
-    pts = np.zeros((N, 2))
-    nrm = np.zeros((N, 2))
-    for i in range(N):
-        sd, p, n = _closest_on_polygon(polys[i], c)
-        gap[i] = sd - radius
-        pts[i] = p
-        nrm[i] = n
-    d_phi = np.zeros((N, J))
-    for i in range(1, N):
-        rel = pts[i][None, :] - hinges[:i]            # hinges 0..i-1 move unit i
-        # n . (z x rel) = n_x (-rel_y) + n_y rel_x
-        d_phi[i, :i] = -(nrm[i, 0] * -rel[:, 1] + nrm[i, 1] * rel[:, 0])
-    return CircleClearance(gap=gap, point=pts, normal=nrm, d_phi=d_phi, d_center=nrm.copy())
+    a = polys
+    e = np.roll(polys, -1, axis=1) - a
+    L2 = np.sum(e * e, axis=-1)
+    real = L2 > 1e-30                                    # padded outlines repeat a vertex
+    L2s = np.where(real, L2, 1.0)
+    rel = c - a
+    t = np.clip(np.sum(rel * e, axis=-1) / L2s, 0.0, 1.0)
+    q = a + t[..., None] * e
+    dist = np.where(real, np.linalg.norm(c - q, axis=-1), np.inf)
+    nrm = np.stack([e[..., 1], -e[..., 0]], axis=-1) / np.sqrt(L2s)[..., None]
+    side = np.where(real, np.sum(rel * nrm, axis=-1), -np.inf)     # > 0: outside that edge
+    inside = np.all(side <= 0.0, axis=1)
+    rows = np.arange(N)
+    k_out = np.argmin(dist, axis=1)
+    k_in = np.argmax(side, axis=1)                       # nearest edge from inside
+    d_out = dist[rows, k_out]
+    p_out = q[rows, k_out]
+    safe = np.where(d_out > 1e-15, d_out, 1.0)
+    n_out = np.where((d_out > 1e-15)[:, None], (c - p_out) / safe[:, None], nrm[rows, k_out])
+    depth = -side[rows, k_in]
+    n_in = nrm[rows, k_in]
+    p_in = c + depth[:, None] * n_in
+    gap = np.where(inside, -depth, d_out) - radius
+    pts = np.where(inside[:, None], p_in, p_out)
+    nn = np.where(inside[:, None], n_in, n_out)
+    hinges = arm.points(phi)[1:-1]                       # (J, 2)
+    r = pts[:, None, :] - hinges[None, :, :]             # (N, J, 2)
+    lower = np.arange(J)[None, :] < np.arange(N)[:, None]
+    d_phi = np.where(lower, nn[:, None, 0] * r[..., 1] - nn[:, None, 1] * r[..., 0], 0.0)
+    return CircleClearance(gap=gap, point=pts, normal=nn, d_phi=d_phi, d_center=nn.copy())
 
 
 # ---------------------------------------------------------------------------
@@ -387,8 +400,10 @@ def free_object_equilibrium(
     with the object confined to a square of half-width `travel` around its
     start.  The object is held only if the minimiser stops inside the box
     with the object touching the arm and in force balance; otherwise the
-    energy keeps falling as the object leaves, i.e. no frictionless
-    equilibrium exists near the wrap.
+    energy keeps falling as the object moves away, i.e. no frictionless
+    equilibrium exists within `travel` of the start.  There may be one
+    farther along the arm (the object can be caged deeper in the coil); to
+    follow the object there use `arm_friction.settle` with mu = 0.
 
     Args:
         arm, tensions: as in `wrap_equilibrium`.

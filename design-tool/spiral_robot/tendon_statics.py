@@ -492,18 +492,14 @@ class TendonArm:
     def points(self, phi: np.ndarray) -> np.ndarray:
         """(N+1, 2) base, every hinge, and the tip end, in the base frame."""
         phi = self._check_phi(phi)
+        ang = np.concatenate([[0.0], np.cumsum(phi)])          # orientation of unit k
+        c, s = np.cos(ang), np.sin(ang)
+        hx, hy = self.hinge_pos[:, 0], self.hinge_pos[:, 1]
+        steps = np.stack([c[:-1] * hx - s[:-1] * hy, s[:-1] * hx + c[:-1] * hy], axis=1)
         pts = np.zeros((self.n_units + 1, 2))
-        pos = np.zeros(2)
-        ang = 0.0
-        for j in range(self.n_joints):
-            c, s = math.cos(ang), math.sin(ang)
-            hx, hy = self.hinge_pos[j]
-            pos = pos + np.array([c * hx - s * hy, s * hx + c * hy])
-            pts[j + 1] = pos
-            ang += float(phi[j])
-        c, s = math.cos(ang), math.sin(ang)
+        pts[1:-1] = np.cumsum(steps, axis=0)
         tx, ty = self.tip_end
-        pts[-1] = pos + np.array([c * tx - s * ty, s * tx + c * ty])
+        pts[-1] = pts[-2] + np.array([c[-1] * tx - s[-1] * ty, s[-1] * tx + c[-1] * ty])
         return pts
 
     def _check_phi(self, phi: np.ndarray) -> np.ndarray:
