@@ -483,18 +483,8 @@ class _CapstanPreviewPanel(QWidget):
 
     @staticmethod
     def _arm_to_curvature_grid(arm: ArmGeometry, phi: np.ndarray):
-        L = arm.unit_arc_lengths
-        kappa_units = phi / np.maximum(L, 1e-12)
-        s = np.zeros(arm.n_units + 1)
-        s[1:] = np.cumsum(L)
-        kappa = np.zeros(arm.n_units + 1)
-        kappa[1:] = kappa_units
-        s_mid = 0.5 * (s[:-1] + s[1:])
-        kappa_mid = kappa_units
-        s_grid = np.concatenate([s, s_mid])
-        kappa_b = np.concatenate([kappa, kappa_mid])
-        idx = np.argsort(s_grid)
-        return s_grid[idx], kappa_b[idx]
+        from .controller import _arm_to_curvature_grid
+        return _arm_to_curvature_grid(arm, phi)
 
 
 # ---------------------------------------------------------------------------

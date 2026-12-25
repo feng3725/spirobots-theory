@@ -287,8 +287,14 @@ def test_simple_curve_has_no_self_intersections():
 
 
 def test_self_intersecting_workspace_reports_crossings():
-    w = ws.planar_workspace(_arm(14, 0.80), n_samples=241, inscribed_grid=32)
+    """With the tip at the small end, a tapered arm's locus stays simple for
+    dtheta = 30 deg; a nearly Archimedean arm with 60 deg units, which coils
+    through more than a full turn, does cross itself."""
+    arm = ArmGeometry.from_total_length(0.5, 0.02, 10, math.pi / 3.0)
+    w = ws.planar_workspace(arm, n_samples=241, inscribed_grid=32)
     assert w.metrics.n_self_intersections > 0
+    assert ws.planar_workspace(_arm(14, 0.80), n_samples=241,
+                               inscribed_grid=32).metrics.n_self_intersections == 0
 
 
 # ---------------------------------------------------------------------------

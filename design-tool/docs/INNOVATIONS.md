@@ -7,9 +7,10 @@ original SpiRobs toolkit (`spiral_robot/spiral.py`, `spiral_robot/design.py`).
 |---|---|---|---|
 | 1 | Variable-pitch `b(s)` generalized spiral | `variable_spiral.py` | `sample_arc_length_spiral`, `sample_generalized_spiral` |
 | 2 | Generalized spiral families (is the log spiral optimal?) | `spiral_family.py` | `family_by_name`, `family_landscape`, `compare_families` |
-| 4 | Complete inverse kinematics (cable → shape) | `kinematics.py` | `inverse_kinematics_2cable`, `inverse_kinematics_3cable` |
+| 4 | Complete inverse kinematics (cable → shape) | `tendon_statics.py`, `tendon_statics_3d.py`, `kinematics.py` | `inverse_kinematics_elastic`, `tendon_equilibrium` (2 cables), `inverse_kinematics_elastic_3d`, `tendon_equilibrium_3d` (3 cables); geometric: `inverse_kinematics_2cable`, `inverse_kinematics_3cable` |
 | 6 | Capstan friction distributed-parameter model | `mechanics.py` | `solve_capstan_tension`, `required_mu_for_tension_ratio` |
 | 7 | Contact-state curvature correction | `mechanics.py` | `contact_curvature_correction` |
+| 7b | SpiRob grip on a cylinder (hinge moment balance, friction) | `arm_grasp.py`, `arm_friction.py` | `wrap_equilibrium`, `free_object_equilibrium`, `wrap_with_friction`, `settle`, `load_path` |
 
 The original API (`sample_spiral`, `log_spiral_r`, `forward_design`,
 `inverse_design`) is preserved unchanged.  All new functions live in
@@ -22,7 +23,9 @@ cd design-tool
 python -m pytest tests/ -q
 ```
 
-Expected output: 162 passed, 7 skipped.
+Expected output: 223 passed, 7 skipped (the 7 are GUI tests that need
+PySide6; the MuJoCo tests in `test_tendon_statics.py` skip without
+`mujoco`, and so do those in `test_tendon_statics_3d.py` and `test_arm_grasp.py`).
 
 ---
 
@@ -225,6 +228,157 @@ forward map: `(a, b, q₀) → shape`.  It does not provide:
 This module fills those gaps for the discretized, log-spiral arm
 with either 2 cables (planar, 1 DOF bend) or 3 cables (3-D, 2 DOF bend).
 
+There are two models.  `tendon_statics.py` (2 cables, hinges) and
+`tendon_statics_3d.py` (3 cables, ball joints) compute the shape from the
+statics of the chain and are the ones to use.  `kinematics.py` is the
+original geometric model (one cable offset, tip-first bending); it stays
+for the modules that call it (`controller.py`, `workspace.py`).
+
+### Elastic statics (`tendon_statics.py`)
+
+**Model.** The arm is what the design tool exports to MuJoCo: rigid
+units, unit 0 the largest at the root, joined by hinges with springs
+`k_j` (the export scales `k_j ∝ s_j²` with the unit size `s_j`) and
+stops at `±Δθ`.  Each cable passes an entry and an exit hole in every
+unit, and the holes scale with the unit.  At hinge `j` the gap segment
+runs from the exit hole `A` of unit `j` to the entry hole `B` of unit
+`j+1`, so its length `g_j(φ_j) = |R(φ_j)B − A|` depends on that hinge
+alone, and the cable's moment arm is `r_j(φ_j) = −dg_j/dφ_j`.  Without
+hole friction, gravity or contact, equilibrium splits into one equation
+per hinge:
+
+```
+k_j (φ_j − φ_rest) = Σ_c T_c r_cj(φ_j),   φ_j within its stops
+```
+
+Each is solved for its global energy minimum, so the bend distribution
+comes out of the stiffness and the hole geometry.  On the default arm the
+moment arm is 34.1 mm at the root and 4.5 mm at the tip when straight;
+a light pull bends each hinge in proportion to `1/s_j`, so the tip
+bends first without any rule saying so.  The moment arm falls to zero at
+the 30° stop, where the closed faces put both holes on a line through the
+hinge, so the cable alone never closes a joint fully (60 N still leaves
+the tip hinge at 29.5°).
+
+**IK.** For given cable lengths the arm takes the shape of least elastic
+energy with `l_c(φ) ≤ L_c` (a cable can go slack but not stretch).  The
+tensions are the Lagrange multipliers; `inverse_kinematics_elastic`
+solves the dual by projected Newton and returns the shape and both
+tensions, with a slack cable at 0 N.
+
+```python
+from spiral_robot import TendonArm, tendon_equilibrium, inverse_kinematics_elastic
+
+arm = TendonArm.from_mujoco("robot.xml")      # or TendonArm.self_similar(...)
+st = tendon_equilibrium(arm, [10.0, 0.0])     # N on cable 0 and cable 1
+# st.phi, st.points (base, hinges, tip), st.cable_lengths, st.moment_arms
+ik = inverse_kinematics_elastic(arm, st.cable_lengths)
+# ik.tensions -> [10, 0], ik.phi, ik.points, ik.taut, ik.reachable
+```
+
+Angles follow the paper's order (root first) and `φ > 0` closes the +y
+side.  The design tool's hinges turn about +x, so `φ = −qpos`;
+`arm.from_mujoco_qpos` and `arm.to_mujoco_qpos` convert.
+
+**Validation against MuJoCo** (`python check_tendon_statics_mujoco.py`,
+fixture `tests/fixtures/spirob_default_2cable.xml` = the design tool's
+default arm, 24 units, stiffness 5 N·m/rad, meshes replaced by their
+inertials, no contacts, frictionless tendons).  MuJoCo starts straight,
+the tendon motors pull, and the arm settles (max |qvel| < 1e-10 rad/s):
+
+| T1, T2 (N) | total bend | max hinge error | IK from MuJoCo lengths | tip-first rule, same total bend: tip miss | `d` that gives the bend |
+|---|---|---|---|---|---|
+| 1, 0 | 29.9° | 4e-10° | 1.000000, 0 N | 42 mm | 10.30 mm |
+| 3, 0 | 90.1° | 1e-9° | 3.000000, 0 N | 112 mm | 10.29 mm |
+| 10, 0 | 289.6° | 2e-10° | 10.000000, 0 N | 191 mm | 10.46 mm |
+| 20, 0 | 454.9° | 1e-11° | 20.000000, 0 N | 169 mm | 11.57 mm |
+| 30, 0 | 540.2° | 9e-11° | 30.000000, 0 N | 132 mm | 12.51 mm |
+| 60, 0 | 638.7° | 2e-13° | 60.000000, 0 N | 60 mm | 13.79 mm |
+| 20, 5 | 388.3° | 8e-11° | 20.000000, 5.000000 N | 185 mm | 11.06 mm |
+| 30, 15 | 390.7° | 1e-11° | 30.000000, 15.000000 N | 184 mm | 11.16 mm |
+| 5, 25 | −454.0° | 5e-12° | 5.000000, 25.000000 N | 170 mm | 11.64 mm |
+
+The cable lengths, their Jacobian and the hinge positions agree with
+MuJoCo to about 1e-15 m on 200 random poses.  Agreement to rounding is
+expected, because MuJoCo's model of the export makes the same
+assumptions (rigid units, hinge springs, straight cable segments between
+sites, no hole friction); the check confirms the geometry and the
+solver, not the physics of a printed arm.  The last two columns are the
+old geometric model on the same states: even when it is given the true
+total bend, the tip-first shape puts the tip 42–191 mm away, and the
+single offset `d` that would reproduce the bend drifts from 10.3 to
+13.8 mm with tension (the holes themselves run from 36.4 mm at the root
+to 4.4 mm at the tip).
+
+**Not covered.** Hole friction is not modelled inside the solver, but
+`tendon_equilibrium` accepts a tension per gap, so a capstan profile can
+be passed in; MuJoCo cannot check it, because its tendon `frictionloss`
+is a soft constraint and the arm still creeps to the frictionless
+equilibrium (1 N of frictionloss at 3 N of tension: same end state within
+2e-7° after 10 s).  Gravity and contact are not covered here (contact:
+see #7b, `arm_grasp.py`).
+
+### Elastic statics with 3 cables (`tendon_statics_3d.py`)
+
+The 3-cable export has ball joints instead of hinges: an isotropic spring
+`k_j` (MuJoCo's ball spring torque is `−k θ` for the rotation vector `θ`,
+checked) and a cone limit `|θ_j| ≤ Δθ` on the total rotation angle.  Each
+gap still depends on one joint only, so the equilibrium splits into one
+3-D torque balance per joint, `k_j θ_j + Σ_c T_c (p_c × n_c) = 0`, with
+`p = R(θ)B` and `n` the unit vector along the gap.  Each joint is solved for
+its global energy minimum inside the cone (grid, then Newton, and Newton
+on the KKT system where the cone binds).  The IK is the same dual problem
+as in 2-D, with three tensions.
+
+```python
+from spiral_robot import TendonArm3D, tendon_equilibrium_3d, inverse_kinematics_elastic_3d
+
+arm = TendonArm3D.from_mujoco("robot_3cable.xml")    # or TendonArm3D.self_similar(...)
+st = tendon_equilibrium_3d(arm, [10.0, 4.0, 0.0])    # st.theta: (J, 3) rotation vectors
+ik = inverse_kinematics_elastic_3d(arm, st.cable_lengths)   # ik.tensions -> [10, 4, 0]
+```
+
+**Against MuJoCo** (`python check_tendon_statics_3d_mujoco.py`; fixture
+`tests/fixtures/spirob_default_3cable.xml`: the default design exported by
+the upstream `xml_generator` with 3 cables and ball joints, see
+`tests/fixtures/export_3cable.py`):
+
+| T1, T2, T3 (N) | total bend | joint error | IK tensions from MuJoCo lengths (N) | tip-first rule, same total bend: tip miss |
+|---|---|---|---|---|
+| 1, 0, 0 | 29.9° | 4e-10° | 1.0000, 0, 0 | 42 mm |
+| 10, 0, 0 | 289.6° | 2e-10° | 10.0000, 0, 0 | 191 mm |
+| 30, 0, 0 | 540.2° | 9e-11° | 30.0000, 0, 0 | 132 mm |
+| 0, 0, 10 | 289.6° | 2e-10° | 0, 0, 10.0000 | 191 mm |
+| 3, 2, 0 | 79.7° | 9e-10° | 3.0000, 2.0000, 0 | 101 mm |
+| 10, 4, 0 | 261.3° | 1e-9° | 10.0000, 4.0000, 0 | 188 mm |
+| 8, 3, 1 | 190.3° | 7e-10° | 8.0000, 3.0000, 1.0000 | 174 mm |
+
+One cable alone gives exactly the 2-cable result (the hinge model with the
+same holes).  When two cables pull, the bend lies between their holes and
+some joints reach the cone limit before the moment arms vanish: 1, 2 and
+7 joints for 20/5/0, 10/20/3 and 20/20/0 N.  MuJoCo's joint limits are
+soft (20 ms time constant), so there its joints overshoot the cone, to
+30.5°, 31.7° and 41.7°, and the shape differs from the model by up to
+10° per joint and 10.6 mm at the tip.  With stiff limits (0.05 ms) the
+overshoot falls to 0.03° and the difference to 0.02° and 0.01 mm.
+
+The design tool in this repository (`xml_generator.py`, not yet synced
+with upstream) writes ball joints without a limit; upstream added the
+±Δθ cone in commit 19beef6, which is what the fixture has.
+`TendonArm3D` takes the limit from the model either way.
+
+### Geometric model (`kinematics.py`)
+
+Unit order: index 0 is the root (the largest unit) and index N−1 the
+tip, as in the paper (Eq. 5: the root at `q₀`, the tip at the small end)
+and in the design tool's export.  Until this was fixed, index 0 was the
+smallest unit, so the arm grew toward its free end; tip positions and
+the workspace (#5) were computed for that reversed arm.  On the design
+tool's default design (24 units, 464 mm) the corrected workspace has an
+area of 473 cm² instead of 1179 cm², an inscribed diameter of 146 mm
+instead of 269 mm, and its tip locus no longer crosses itself (it had 5
+crossings).
+
 **Conceptual model.** The arm is a chain of `N` rigid units connected
 by virtual joints.  Each unit `i` has a bend angle `φᵢ` that can range
 from 0 (straight) to `Δθ` (the nominal per-unit bend of the log spiral).
@@ -234,9 +388,10 @@ perpendicular distance `d` from the neutral axis has length
 `l_top = L₀ + d·θ_c`, `l_bottom = L₀ − d·θ_c`.
 
 **Tip-first bending model.** During packing, the tip unit bends first,
-then the next, propagating toward the root.  This is the physically
-realistic mode and is the one implemented in
-`_tip_first_bend_distribution`.
+then the next, propagating toward the root; each unit is filled to its
+limit before the next one moves (`tip_first_bend_distribution`).  The
+statics above show that every hinge bends at once, so this is an
+approximation (see the table).
 
 **2-cable IK (planar):**
 
@@ -303,12 +458,15 @@ desired tip tension, and explain the non-uniform deformation seen
 under uniform cable pull.
 
 **Equation.**  The capstan equation
-`dT/ds = −μ(s) · T(s) · κ_c(s)` is integrated numerically along the
-backbone, where `κ_c(s) = κ_b(s) · (1 + d·κ_b(s))` is the cable's
-curvature at perpendicular offset `d` from the neutral axis (linear
-approximation; the exact nonlinear form
-`κ_c = κ_b / (1 − d·κ_b)` is also available via
-`solve_capstan_tension_exact`).
+`dT/ds = −μ(s) · T(s) · κ_b(s)` is integrated numerically along the
+backbone.  The cable at offset `d` is a parallel (offset) curve: its own
+curvature is `κ_c = κ_b / (1 − d·κ_b)` but its length element is
+`(1 − d·κ_b) ds`, so `κ_c ds_c = κ_b ds` and the wrap angle is the
+backbone's turning angle for any `d` (the sum of the joint angles on a
+discrete arm, as in `capstan_discrete`).  `kappa_c` is still reported
+(first-order form here, exact form via `solve_capstan_tension_exact`),
+but it does not enter the friction.  Earlier versions integrated `κ_c`
+over the backbone length, which overstated the wrap by `1 + d·κ_b`.
 
 **Forward solve (root tension → tip tension):**
 
@@ -448,6 +606,173 @@ res = contact_curvature_correction(
   *actual* state of the arm during grasping; the original log
   spiral is only the unperturbed reference.  The difference between
   the two is a measure of how "hard" the arm is pressing.
+
+---
+
+### SpiRob grip (`arm_grasp.py`)
+
+The closed forms in `contact_stability.py` are belt (capstan) relations:
+`T_root` is the tension of a rope wrapped on the object and `μ` its
+friction on the object.  A SpiRob's cable never touches the object, so
+neither is the cable tension or the cable–hole friction.  What presses a
+unit on the object is the torque surplus of the hinges proximal to it,
+`τ_j = Σ_c T_c r_cj(φ_j) − k_j(φ_j − φ_rest)` (moment arms from
+`tendon_statics.py`), and the contact forces beyond hinge `j` must balance
+it:
+
+```
+τ_j + τ_stop,j + Σ_{contacts k on units > j} (p_k − h_j) × F_k = 0
+```
+
+`wrap_equilibrium(arm, tensions, center, radius)` wraps the arm on a fixed
+circle without friction: it minimises the elastic and cable energy under
+non-penetration of every unit outline (read from the MuJoCo meshes) while
+the tension rises from zero, and returns the shape and the normal force on
+every unit (the Lagrange multipliers; the KKT conditions are the balance
+above).  `free_object_equilibrium` then lets the object move, still
+without friction, and reports whether an equilibrium exists near the wrap.
+
+**Against MuJoCo** (`python check_arm_grasp_mujoco.py`; the default arm,
+cylinder 2 mm beside a unit, MuJoCo contacts stiffened to a 0.2 ms time
+constant):
+
+| object | cable | units in contact | total normal force, model / MuJoCo | max hinge error |
+|---|---|---|---|---|
+| R 30 mm beside unit 9 | 20 N | 9, 10, 22, 23 | 6.84 / 6.85 N | 0.041° |
+| R 15 mm beside unit 12 | 40 N | 13, 14, 23 | 28.29 / 28.27 N | 0.065° |
+| R 25 mm beside unit 10 | 20 N | 11, 23 | 7.75 / 7.75 N | 0.004° |
+| R 30 mm beside unit 5 | 40 N | 5, 6, 18, 19 | 20.24 / 20.23 N | 0.004° |
+
+Per unit the forces agree to 0.04 N.  The force sits on two to four
+units: the one beside the object and the tip units that coil back onto
+it.  With the 1 ms contact time constant used in the suction study the
+units sink 0.3–1.1 mm into the object, the per-unit forces shift by up
+to 0.65 N, and in one case (R 15 mm, 40 N) a further unit touches and
+carries 2.0 N; the totals still agree to 3 %.
+
+**Releasing the object.**  In all four wraps the arm pushes the object
+with a net 3.8–11.6 N, so without friction there is no equilibrium near
+the wrap; the object slides along the arm toward the tip.  Followed
+quasi-statically (`arm_friction.settle` with μ = 0) it slides 16–29 cm
+into the coil and comes to rest there, caged by the inner turns.  MuJoCo
+with the object's translation overdamped (50 N·s/m) ends at the same
+place, within 0.0–1.4 mm; undamped MuJoCo throws the object out in three
+of the four wraps.  So without friction, losing the object is a matter of
+its momentum, not of a missing resting place (`check_arm_friction_mujoco.py`,
+part D).
+
+### SpiRob grip with friction (`arm_friction.py`)
+
+With friction the grip depends on the path, so `arm_friction.py` follows
+it in small quasi-static steps.  Every step minimises the arm's elastic
+and cable energy, minus the work of the load, plus a stiff normal penalty
+(10⁶ N/m) for every unit outline against the cylinder, plus Coulomb
+friction with a stick stiffness (10⁶ N/m) and memory: the slip of the
+object over each unit is linearised over the step, and its friction
+force is carried from step to step and capped at μN.  The normal forces in
+the friction term are lagged and iterated to agreement.  Steps are capped
+at 0.2 mm of object travel and 0.01 rad per hinge, so when the object has
+no equilibrium nearby it slides along a pseudo-time path until it jams
+again or leaves.  `wrap_with_friction` curls the arm onto a held object,
+`settle` releases it or holds a load, `load_path` raises a load in steps.
+
+```python
+from spiral_robot import FrictionParams, wrap_with_friction, settle, load_path
+
+prm = FrictionParams(mu=0.5)
+st = wrap_with_friction(arm, [20.0, 0.0], center, radius, prm)          # object held
+rel = settle(arm, st, [20.0, 0.0], [0.0, 0.0], radius, prm, escape_distance=0.6)  # release
+lp = load_path(arm, rel.state, [20.0, 0.0], [0.25 * k for k in range(1, 81)], (0, 1), radius, prm)
+# lp.held_up_to: last load held (N); lp.displacement, lp.states
+```
+
+**Against MuJoCo** (`python check_arm_friction_mujoco.py --jobs 8`; the
+four wraps, MuJoCo contacts 0.2 ms, timestep 0.05 ms).  In MuJoCo the arm
+curls onto the held object, the object is released and settles for 3 s,
+mostly by sliding 13–29 cm into the coil, where it jams; a load then rises
+in 0.25 N steps held 2 s each until the object leaves.  The model starts
+from MuJoCo's jammed state (angles, object position, per-unit normal and
+friction forces) and raises the same load:
+
+| object | cable | last load held, μ 0.5: +y / +x / −x, model (MuJoCo) | displacement at 1 N, +y, model / MuJoCo | model with μ = 0 from the same state, +y / +x / −x |
+|---|---|---|---|---|
+| R 30 mm beside unit 9 | 20 N | 3.75 (3.75) / 4.00 (4.00) / 3.25 (3.25) N | 16.5 / 16.5 mm | 0 / 4.00 / 0 N |
+| R 15 mm beside unit 12 | 40 N | 11.75 (11.75) / 11.75 (11.75) / 11.50 (11.75) N | 5.8 / 5.8 mm | 11.75 / 11.75 / 11.50 N |
+| R 25 mm beside unit 10 | 20 N | 4.00 (4.00) / 4.25 (4.25) / 3.75 (3.75) N | 16.8 / 16.8 mm | 4.00 / 4.25 / 0 N |
+| R 30 mm beside unit 5 | 40 N | 11.00 (11.00) / 11.50 (11.50) / 9.50 (9.50) N | 3.6 / 3.6 mm | 0 / 11.25 / 0 N |
+
+Friction and rolling (pull +y, last load held, model / MuJoCo):
+
+| object | μ 0.2 | μ 1.0 | rotation locked, μ 0.5 | rotation locked, μ 1.0 |
+|---|---|---|---|---|
+| R 30 mm beside unit 9 | 3.75 / 3.75 | 3.75 / 3.75 | expelled after release (MuJoCo) | expelled (MuJoCo) |
+| R 15 mm beside unit 12 | 11.50 / 11.75 | 11.75 / 11.75 | ≥ 20 / ≥ 20 | ≥ 20 / ≥ 20 |
+| R 25 mm beside unit 10 | 4.00 / 4.00 | 4.00 / 4.00 | 7.25 / 7.25 | 15.00 / 14.00 |
+| R 30 mm beside unit 5 | expelled (MuJoCo) | 11.00 / 11.00 | 12.75 / 12.75 | 18.00 / 17.75 |
+
+With the object free to turn, all 23 comparisons agree within one load
+step (21 identical).  With its rotation locked (MuJoCo: a 10⁶ N·m·s/rad
+damper on its hinge; 10³ still let it turn 0.75° and changed the result),
+5 of 6 agree within one step and one differs by 1 N (7 %).  MuJoCo itself
+gives 13.5–14.0 N for that case depending on how long each load step is
+held or ramped; the model gives 15.0 N for every step size and contact
+stiffness tried.
+
+What it shows:
+
+* The size of μ hardly matters, because the object rolls.  With its
+  rotation free the last load held is the same for μ = 0.2, 0.5 and 1.0
+  (at most one step apart): the object turns along the units instead of
+  sliding on them.  Locking its rotation lets friction work: beside unit 10
+  the hold rises from 4 N to 7.25 N (μ 0.5) and 15 N (μ 1.0), beside unit 5
+  from 11 N to 12.75 N and 18 N, beside unit 12 from 11.75 N to more than
+  20 N.
+* Friction is needed in about half the cases: from the same jammed state
+  the model with μ = 0 holds 7 of the 12 (wrap, direction) cases, 6 at the
+  same load and one a step lower (the coil cages the object), and none of
+  the other 5.  In the one of those 5 that was also run at μ = 0.2 (beside
+  unit 9, +y), 0.2 holds as much as 1.0.
+* The escape loads, 3.25–4.25 N at 20 N of cable tension and 9.5–11.75 N
+  at 40 N, sit near the arm's net push on the fixed object (3.8–11.6 N)
+  and far below the belt formula `T(1 − e^{−2πμ})` with the cable tension
+  (14–40 N).
+* Long before it escapes the object follows the load (10 mm at 0.3–2.1 N),
+  because the coil is soft.
+
+Model only (the model wraps, releases and loads, μ 0.5): the object jams
+1–9 mm from where it jams in MuJoCo, and the model agrees with MuJoCo on
+whether it stays after the release in 17 of 20 settings (it keeps it in
+three where MuJoCo throws it out).  The loads held agree within one step
+in 5 of 12 cases.  The model holds 3.5 N where MuJoCo holds 9.5 N (beside
+unit 5, −x) and nothing where MuJoCo holds 3.25 N (beside unit 9, −x), both
+cases that need friction, and 1 N more than MuJoCo in all three directions
+beside unit 12, where the jam lies 1 mm from MuJoCo's.  The arm's shape and
+friction state after a slide depend on the slide's dynamics, which the
+quasi-static slide does not reproduce; starting from a known jammed state
+(a measured one, or MuJoCo's) is the reliable use.
+
+**Not covered.**  One cylinder in the bending plane, a 2-cable planar arm,
+no gravity on the object, no rolling resistance, hole friction of the
+cables not included (`tendon_equilibrium` accepts a tension per gap).
+A load path to escape takes 7–95 s on one core.
+
+---|---|---|---|---|---|---|
+| R 30 mm beside unit 9 | 20 N | 3.75 / 3.75 / 3.50 N | 3.75 / 3.00 N | 0.61 N | 3.9 N | 14–20 N |
+| R 15 mm beside unit 12 | 40 N | 11.75 / 11.75 / 11.75 N | 12.00 / 11.75 N | 1.70 N | 11.6 N | 29–40 N |
+| R 25 mm beside unit 10 | 20 N | 4.00 / 4.00 / 3.75 N | 4.25 / 3.75 N | 0.61 N | 3.8 N | 14–20 N |
+| R 30 mm beside unit 5 | 40 N | expelled / 11.00 / 11.00 N | 11.50 / 9.50 N | 2.03 N | 10.1 N | 29–40 N |
+
+("Escape load" is the last load held; the object escapes at the next step.)
+The escape load hardly depends on μ and sits near the arm's net push on
+the fixed object.  That is an observation on four wraps, not a derived
+bound: the jammed state comes from a dynamic slide into the coil.
+Friction is needed for the jam (at μ = 0.1 the object is expelled, tried
+on one wrap), but above μ = 0.2 it hardly changes the escape load.
+Long before it escapes the
+object follows the load, 10 mm at 0.3–2.1 N, because the coil is soft;
+an earlier version of the script stopped at that 10 mm and reported it as
+the pull-off force.  A quasi-static model of the jammed hold is not
+implemented.
 
 ---
 
